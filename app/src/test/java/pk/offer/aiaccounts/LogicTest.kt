@@ -251,6 +251,37 @@ class LogicTest {
     }
 
     @Test
+    fun bulkNamesNumberFromOneAndSkipExisting() {
+        assertEquals(
+            listOf("Claude 1", "Claude 2", "Claude 3"),
+            Logic.bulkAccountNames("Claude", 3, emptyList())
+        )
+        // Existing names are skipped, in any letter case, never duplicated.
+        assertEquals(
+            listOf("Claude 2", "Claude 4", "Claude 5"),
+            Logic.bulkAccountNames("Claude", 3, listOf("claude 1", "Claude 3", "Gemini 1"))
+        )
+        assertEquals(
+            listOf("My Service 1", "My Service 2"),
+            Logic.bulkAccountNames("  My Service  ", 2, emptyList())
+        )
+    }
+
+    @Test
+    fun bulkNamesRejectBadCountAndBlankService() {
+        assertTrue(Logic.bulkAccountNames("Claude", 0, emptyList()).isEmpty())
+        assertTrue(Logic.bulkAccountNames("Claude", -1, emptyList()).isEmpty())
+        assertTrue(
+            Logic.bulkAccountNames("Claude", Logic.MAX_BULK_ACCOUNTS + 1, emptyList()).isEmpty()
+        )
+        assertEquals(
+            Logic.MAX_BULK_ACCOUNTS,
+            Logic.bulkAccountNames("Claude", Logic.MAX_BULK_ACCOUNTS, emptyList()).size
+        )
+        assertTrue(Logic.bulkAccountNames("   ", 5, emptyList()).isEmpty())
+    }
+
+    @Test
     fun urduAndEnglishTextsAreCompleteAndDifferent() {
         val urduFields = AllTexts.urdu.javaClass.declaredFields
             .filter { it.type == String::class.java }

@@ -133,7 +133,14 @@ data class Texts(
     val creditResetTonight: String,
     val creditResetTomorrow: String,
     val creditBackAt: String,
-    val creditLeft: String
+    val creditLeft: String,
+    val bulkAdd: String,
+    val bulkAddBody: String,
+    val bulkCount: String,
+    val bulkCountHint: String,
+    val bulkInvalid: String,
+    val bulkDone: String,
+    val actBulkAdded: String
 )
 
 object AllTexts {
@@ -269,7 +276,14 @@ object AllTexts {
         creditResetTonight = "آج رات بارہ بجے",
         creditResetTomorrow = "کل صبح نو بجے",
         creditBackAt = "کریڈٹ واپس",
-        creditLeft = "باقی"
+        creditLeft = "باقی",
+        bulkAdd = "ایک ساتھ کئی اکاؤنٹ شامل کریں",
+        bulkAddBody = "سروس اور تعداد چن لیں۔ نام خود بن جائیں گے، جیسے Claude 1، Claude 2۔ جو نام پہلے سے موجود ہے وہ چھوڑ دیا جائے گا۔ نئے اکاؤنٹ آن مگر بند حالت میں آئیں گے، کیونکہ لاگ ان ابھی آپ نے خود کرنا ہے۔ کھولنے کے بعد حالت ”کھلا ہے“ کر دیں۔",
+        bulkCount = "کتنے اکاؤنٹ؟",
+        bulkCountHint = "جیسے 17",
+        bulkInvalid = "تعداد 1 سے 50 کے درمیان لکھیں۔",
+        bulkDone = "اکاؤنٹ شامل ہو گئے:",
+        actBulkAdded = "ایک ساتھ اکاؤنٹ شامل ہوئے"
     )
 
     val english = Texts(
@@ -404,6 +418,13 @@ object AllTexts {
         creditResetTonight = "Tonight at midnight",
         creditResetTomorrow = "Tomorrow 9 AM",
         creditBackAt = "Credit back",
-        creditLeft = "left"
+        creditLeft = "left",
+        bulkAdd = "Add many accounts at once",
+        bulkAddBody = "Pick a service and a count. Names are made for you, like Claude 1, Claude 2. A name that already exists is skipped. New accounts arrive ON but Closed, because you still log in yourself. After opening one, set its state to Open.",
+        bulkCount = "How many accounts?",
+        bulkCountHint = "e.g. 17",
+        bulkInvalid = "Write a count between 1 and 50.",
+        bulkDone = "Accounts added:",
+        actBulkAdded = "Accounts added at once"
     )
 }

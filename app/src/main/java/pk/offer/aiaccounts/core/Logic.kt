@@ -139,6 +139,34 @@ object Logic {
         }
     }
 
+    // ---------- bulk add ----------
+
+    const val MAX_BULK_ACCOUNTS = 50
+
+    /**
+     * Names for bulk-adding accounts of one service: "Claude 1", "Claude 2",
+     * ... skipping any name that already exists (any letter case), so adding
+     * 17 accounts never overwrites or duplicates an earlier one. Returns an
+     * empty list for a blank service or a count outside 1..MAX_BULK_ACCOUNTS.
+     */
+    fun bulkAccountNames(
+        service: String,
+        count: Int,
+        existingNames: Collection<String>
+    ): List<String> {
+        val base = service.trim()
+        if (base.isEmpty() || count !in 1..MAX_BULK_ACCOUNTS) return emptyList()
+        val taken = existingNames.map { it.trim().lowercase() }.toMutableSet()
+        val names = mutableListOf<String>()
+        var number = 1
+        while (names.size < count) {
+            val candidate = "$base $number"
+            if (taken.add(candidate.lowercase())) names.add(candidate)
+            number++
+        }
+        return names
+    }
+
     // ---------- validation ----------
 
     fun isValidAccountName(name: String): Boolean = name.trim().isNotEmpty()

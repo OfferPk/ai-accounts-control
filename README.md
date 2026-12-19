@@ -25,6 +25,8 @@ so a new version installs over the old one and your data stays.
   state you wrote yourself (ON, open, credit not marked low, least work).
 - Account cards: name, service, state (open / closed / permission needed),
   ON/OFF, today's and total commands, last command time, credit note.
+- Add many accounts at once: pick a service and a count (e.g. 17) and the
+  names are made for you (Claude 1, Claude 2, ...), skipping existing names.
 - Add / edit / delete accounts. Services: Claude, Gemini, ChatGPT, Copilot,
   Perplexity, DeepSeek, Grok, Meta AI — or write your own service and link.
 - Commands: write a task, assign it to an account, mark it running / done,
