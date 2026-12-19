@@ -1,0 +1,64 @@
+# AI Accounts Control — اے آئی اکاؤنٹس کنٹرول
+
+سارے اے آئی اکاؤنٹ ایک جگہ، جیسے کئی ذہن ایک ساتھ کام کر رہے ہوں۔
+All your AI accounts in one place, like many minds working together.
+
+Android app for keeping track of many AI service accounts (Muse, Gemini,
+ChatGPT, or any service you add yourself): which are ON, which are open,
+which are waiting for permission, what task each one was given, and whose
+credit is running low — so the next task goes to a free account without
+thinking twice.
+
+## Download
+
+APK releases are published on GitHub Releases:
+https://github.com/OfferPk/ai-accounts-control/releases
+
+Download the APK and install it. Every version is signed with the same key,
+so a new version installs over the old one and your data stays.
+
+## What it does
+
+- Dashboard: total accounts, ON, open, permission waiting, today's commands,
+  credit-low count — big numbers, one glance.
+- "Best free account" suggestion for the next task, computed only from the
+  state you wrote yourself (ON, open, credit not marked low, least work).
+- Account cards: name, service, state (open / closed / permission needed),
+  ON/OFF, today's and total commands, last command time, credit note.
+- Add / edit / delete accounts. Services: Muse, Gemini, ChatGPT, Muse,
+  Perplexity, DeepSeek, Grok, Meta AI — or write your own service and link.
+- Commands: write a task, assign it to an account, mark it running / done,
+  copy it to paste into the service.
+- One tap opens the service website/app so you log in and approve
+  permission yourself.
+- Recent activity list, search and filters, salees Urdu + English,
+  dark/light, one-hand use, 360px clean.
+- Backup: export/share or save a JSON file, and restore it later.
+
+## Honest limits — اہم اطلاع
+
+- **Passwords are never stored.** The app never asks for one. You log in
+  yourself in the service's own website or app.
+- **The app cannot read a website's credit or limit.** The credit note and
+  the "credit low" mark are written by you, by hand.
+- **No hosting, no server.** Code and APK come from GitHub; all data stays
+  only on your phone. The app does not even request the INTERNET
+  permission — CI fails the build if it ever appears.
+
+## Build
+
+Native Kotlin, framework only (no AndroidX/Compose), minSdk 26.
+GitHub Actions runs the unit tests and builds the signed APK on every PR;
+a `v*` tag publishes the release.
+
+```
+./gradlew testDebugUnitTest
+./gradlew assembleRelease
+```
+
+Signing: `app/debug.keystore` (PKCS12, alias `androiddebugkey`) is committed
+on purpose and must never be replaced, or update-over-install breaks.
+
+## License
+
+MIT
