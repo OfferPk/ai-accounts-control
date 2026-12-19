@@ -31,6 +31,8 @@ object Store {
             o.put("creditNote", a.creditNote)
             o.put("creditLow", a.creditLow)
             o.put("creditResetAt", a.creditResetAt)
+            o.put("lastOpenedAt", a.lastOpenedAt)
+            o.put("stateSince", a.stateSince)
             o.put("createdAt", a.createdAt)
             accounts.put(o)
         }
@@ -136,6 +138,11 @@ object Store {
                     // Additive field: old backups without it read as 0 (no time set).
                     // Cap absurd hand-edited values so time-left math cannot overflow.
                     creditResetAt = o.optLong("creditResetAt", 0L)
+                        .coerceIn(0L, 4_102_444_800_000L),
+                    // Additive fields: old backups without them read as 0.
+                    lastOpenedAt = o.optLong("lastOpenedAt", 0L)
+                        .coerceIn(0L, 4_102_444_800_000L),
+                    stateSince = o.optLong("stateSince", 0L)
                         .coerceIn(0L, 4_102_444_800_000L)
                 )
             )
