@@ -41,7 +41,11 @@ so a new version installs over the old one and your data stays.
   permission yourself.
 - Recent activity list, search and filters, salees Urdu + English,
   dark/light, one-hand use, 360px clean.
-- Backup: export/share or save a JSON file, and restore it later.
+- Backup: export/share or save a JSON file, and restore it later. A restore
+  first shows the backup date and exactly how many broken rows will be
+  skipped, keeps a snapshot of the current data so the restore can be
+  undone from Settings, and a failed save is always reported — data is
+  never lost silently.
 
 ## Honest limits — اہم اطلاع
 

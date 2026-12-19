@@ -111,6 +111,51 @@ class StoreTest {
     }
 
     @Test
+    fun parseReportCountsDroppedRowsAndDuplicateNames() {
+        val json = """
+            {"app":"ai-accounts-control","schema":1,"exportedAt":12345,
+             "accounts":[
+               {"id":"a1","name":"Claude 1","service":"Claude"},
+               {"id":"a2","name":"claude 1","service":"Claude"},
+               {"id":"a3","name":"CLAUDE 1","service":"Claude"},
+               {"id":"","name":"No id"},
+               "broken"
+             ],
+             "commands":[
+               {"id":"c1","accountId":"a1","text":"real"},
+               {"id":"c2","accountId":"missing","text":"orphan"}
+             ],
+             "activity":[
+               {"id":"x1","urdu":"ا","english":"a","at":1},
+               {"id":"x2","urdu":"","english":"","at":2}
+             ]}
+        """.trimIndent()
+        val report = Store.parseReport(json)!!
+        assertEquals(12345L, report.exportedAt)
+        assertEquals(3, report.data.accounts.size)
+        assertEquals(2, report.droppedAccounts)
+        assertEquals(1, report.droppedCommands)
+        assertEquals(1, report.droppedActivity)
+        assertEquals(4, report.droppedTotal)
+        assertEquals(2, report.duplicateNames)
+    }
+
+    @Test
+    fun wrongTypeSectionsRejectWholeBackup() {
+        // "commands" as an object must never read as an empty command list.
+        val badCommands = """{"app":"ai-accounts-control","schema":1,
+            "accounts":[],"commands":{"c1":{}}}"""
+        assertEquals(null, Store.parseReport(badCommands))
+        assertEquals(null, Store.fromJson(badCommands))
+        val badActivity = """{"app":"ai-accounts-control","schema":1,
+            "accounts":[],"commands":[],"activity":"nope"}"""
+        assertEquals(null, Store.parseReport(badActivity))
+        // Missing sections stay valid (old backups).
+        val ok = """{"app":"ai-accounts-control","schema":1,"accounts":[]}"""
+        assertTrue(Store.parseReport(ok) != null)
+    }
+
+    @Test
     fun unknownStateAndStatusFallBackSafely() {
         val json = """
             {"app":"ai-accounts-control","schema":1,

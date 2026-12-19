@@ -150,7 +150,23 @@ data class Texts(
     val bulkTasksNoAccount: String,
     val bulkTasksDone: String,
     val actBulkTasks: String,
-    val nameTaken: String
+    val nameTaken: String,
+    val saveFailed: String,
+    val corruptTitle: String,
+    val corruptBody: String,
+    val corruptShare: String,
+    val corruptRestore: String,
+    val corruptDelete: String,
+    val corruptRestored: String,
+    val corruptStillBroken: String,
+    val corruptDeleted: String,
+    val importDropped: String,
+    val importDuplicateNames: String,
+    val importExportedAt: String,
+    val undoImport: String,
+    val undoImportDone: String,
+    val bulkTasksTooMany: String,
+    val bulkTasksUnassignedKept: String
 )
 
 object AllTexts {
@@ -295,7 +311,7 @@ object AllTexts {
         bulkDone = "اکاؤنٹ شامل ہو گئے:",
         actBulkAdded = "ایک ساتھ اکاؤنٹ شامل ہوئے",
         bulkTasks = "ایک ساتھ کئی کام بانٹیں",
-        bulkTasksBody = "ہر سطر میں ایک کام لکھیں۔ ایپ ہر کام بہترین خالی اکاؤنٹ کو دے گی: آن، کھلا ہوا اور کریڈٹ کم نہ لکھا ہوا۔ ایپ خود ویب سائٹ پر کام نہیں بھیجتی؛ کھول کر چسپاں کرنا آپ کا کام ہے۔",
+        bulkTasksBody = "ہر سطر میں ایک کام لکھیں، زیادہ سے زیادہ 20 کام۔ ایپ ہر کام بہترین خالی اکاؤنٹ کو دے گی: آن، کھلا ہوا اور کریڈٹ کم نہ لکھا ہوا۔ ایپ خود ویب سائٹ پر کام نہیں بھیجتی؛ کھول کر چسپاں کرنا آپ کا کام ہے۔",
         taskLines = "کام، ہر سطر میں ایک",
         taskLinesHint = "پہلا کام\nدوسرا کام\nتیسرا کام",
         allServices = "ساری سروس",
@@ -303,7 +319,23 @@ object AllTexts {
         bulkTasksNoAccount = "خالی اکاؤنٹ نہیں ملا",
         bulkTasksDone = "کام بانٹ دیے گئے:",
         actBulkTasks = "ایک ساتھ کام بانٹے گئے",
-        nameTaken = "یہ نام پہلے سے موجود ہے۔ دوسرا نام رکھیں۔"
+        nameTaken = "یہ نام پہلے سے موجود ہے۔ دوسرا نام رکھیں۔",
+        saveFailed = "محفوظ نہیں ہو سکا۔ فون میں جگہ چیک کر کے دوبارہ کوشش کریں۔",
+        corruptTitle = "خراب ڈیٹا کی پرانی نقل",
+        corruptBody = "ایک پرانی نقل محفوظ ہے جو پڑھی نہیں جا سکی۔ اسے بھیج کر اپنے پاس رکھ سکتے ہیں، دوبارہ آزما سکتے ہیں، یا حذف کر سکتے ہیں۔ موجودہ ڈیٹا اس سے الگ ہے۔ اس نقل میں بھی اکاؤنٹ کے نام اور کام ہوتے ہیں، اسے اپنے پاس محفوظ رکھیں۔",
+        corruptShare = "خراب نقل بھیجیں",
+        corruptRestore = "دوبارہ آزمائیں",
+        corruptDelete = "خراب نقل حذف کریں",
+        corruptRestored = "پرانی نقل واپس آ گئی۔",
+        corruptStillBroken = "یہ نقل اب بھی نہیں پڑھی جا سکی۔ موجودہ ڈیٹا محفوظ ہے۔",
+        corruptDeleted = "خراب نقل حذف ہو گئی۔",
+        importDropped = "چھوڑے گئے ریکارڈ:",
+        importDuplicateNames = "ایک جیسے نام والے اکاؤنٹ:",
+        importExportedAt = "بیک اپ بنایا گیا:",
+        undoImport = "بیک اپ سے پہلے والا ڈیٹا واپس لائیں",
+        undoImportDone = "پہلے والا ڈیٹا واپس آ گیا۔",
+        bulkTasksTooMany = "زیادہ سے زیادہ 20 کام ایک ساتھ بانٹے جاتے ہیں۔ اس بار نہ لیے گئے کام:",
+        bulkTasksUnassignedKept = "جن کاموں کو خالی اکاؤنٹ نہیں ملا وہ دوبارہ دکھا دیے گئے ہیں، کھوئے نہیں۔"
     )
 
     val english = Texts(
@@ -447,7 +479,7 @@ object AllTexts {
         bulkDone = "Accounts added:",
         actBulkAdded = "Accounts added at once",
         bulkTasks = "Share out many tasks at once",
-        bulkTasksBody = "Write one task per line. The app gives each task to the best free account: ON, open, and not marked credit-low. The app does not send work to a website itself; opening and pasting is your step.",
+        bulkTasksBody = "Write one task per line, at most 20 tasks. The app gives each task to the best free account: ON, open, and not marked credit-low. The app does not send work to a website itself; opening and pasting is your step.",
         taskLines = "Tasks, one per line",
         taskLinesHint = "First task\nSecond task\nThird task",
         allServices = "All services",
@@ -455,6 +487,22 @@ object AllTexts {
         bulkTasksNoAccount = "No free account",
         bulkTasksDone = "Tasks shared out:",
         actBulkTasks = "Tasks shared out at once",
-        nameTaken = "This name already exists. Choose another name."
+        nameTaken = "This name already exists. Choose another name.",
+        saveFailed = "Could not save. Check phone storage and try again.",
+        corruptTitle = "Old copy of broken data",
+        corruptBody = "An old copy is kept that could not be read. You can share it to keep it safe, try reading it again, or delete it. Your current data is separate from it. This copy also holds account names and tasks, so keep it safe.",
+        corruptShare = "Share broken copy",
+        corruptRestore = "Try reading again",
+        corruptDelete = "Delete broken copy",
+        corruptRestored = "The old copy was restored.",
+        corruptStillBroken = "This copy still cannot be read. Current data is safe.",
+        corruptDeleted = "Broken copy deleted.",
+        importDropped = "Records skipped:",
+        importDuplicateNames = "Accounts with the same name:",
+        importExportedAt = "Backup made:",
+        undoImport = "Bring back data from before the restore",
+        undoImportDone = "The earlier data is back.",
+        bulkTasksTooMany = "At most 20 tasks are shared out at once. Extra tasks not taken this time:",
+        bulkTasksUnassignedKept = "Tasks that found no free account are shown again — they were not lost."
     )
 }

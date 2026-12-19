@@ -337,6 +337,16 @@ class LogicTest {
     }
 
     @Test
+    fun taskLinesResultCountsDroppedBeyondCap() {
+        val many = (1..25).joinToString("\n") { "task $it" }
+        val result = Logic.parseTaskLinesResult(many)
+        assertEquals(Logic.MAX_BULK_TASKS, result.tasks.size)
+        assertEquals(5, result.droppedCount)
+        assertEquals(0, Logic.parseTaskLinesResult("one\ntwo").droppedCount)
+        assertEquals(0, Logic.parseTaskLinesResult("  \n\n").droppedCount)
+    }
+
+    @Test
     fun naturalNameOrderPutsTwoBeforeTen() {
         val names = listOf("Claude 10", "Claude 2", "Claude 1", "Claude 17", "Gemini 1")
         assertEquals(

@@ -136,22 +136,35 @@ class MainActivity : Activity() {
         data = if (json.isNullOrBlank()) {
             AppData()
         } else {
-            Store.fromJson(json) ?: run {
-                // Never silently lose a corrupt copy: keep it aside for recovery.
-                if (!p.contains("data_corrupt_backup")) {
-                    p.edit().putString("data_corrupt_backup", json).commit()
+            val report = Store.parseReport(json)
+            if (report == null || report.droppedTotal > 0) {
+                // Never silently lose a corrupt or partly broken copy: keep
+                // the newest original aside with its time, for recovery
+                // from Settings, before any later save overwrites it.
+                if (p.getString("data_corrupt_backup", null) != json) {
+                    p.edit()
+                        .putString("data_corrupt_backup", json)
+                        .putLong("data_corrupt_at", System.currentTimeMillis())
+                        .commit()
                 }
-                AppData()
             }
+            report?.data ?: AppData()
         }
     }
 
-    private fun save() {
-        prefs().edit()
-            .putString("data", Store.toJson(data, System.currentTimeMillis()))
-            .putString("lang", if (urdu) "ur" else "en")
-            .putBoolean("dark", dark)
-            .commit()
+    /** Saves everything; a failed save is told to babar, never hidden. */
+    private fun save(): Boolean {
+        val ok = try {
+            prefs().edit()
+                .putString("data", Store.toJson(data, System.currentTimeMillis()))
+                .putString("lang", if (urdu) "ur" else "en")
+                .putBoolean("dark", dark)
+                .commit()
+        } catch (e: Exception) {
+            false
+        }
+        if (!ok) toast(t.saveFailed)
+        return ok
     }
 
     private fun act(urduLabel: String, englishLabel: String, accountName: String) {
@@ -796,8 +809,8 @@ class MainActivity : Activity() {
             .setPositiveButton(t.delete) { _, _ ->
                 Logic.removeAccount(data, account.id)
                 act(AllTexts.urdu.actAccountDeleted, AllTexts.english.actAccountDeleted, account.name)
-                save(); render()
-                toast(t.accountDeleted)
+                val saved = save(); render()
+                if (saved) toast(t.accountDeleted)
             }
             .setNegativeButton(t.cancel, null)
             .show()
@@ -1008,15 +1021,16 @@ class MainActivity : Activity() {
                 }
                 act(AllTexts.urdu.actAccountEdited, AllTexts.english.actAccountEdited, name)
             }
-            save()
+            val saved = save()
             dialog.dismiss()
             render()
-            toast(t.accountSaved)
+            if (saved) toast(t.accountSaved)
         }
     }
 
     /** Add many accounts of one service at once, e.g. Claude 1..17. */
-    private fun showBulkAddDialog() {
+    private fun showBulkAddDialog(prefillService: Int = 0, prefillCustom: String = "",
+        prefillUrl: String? = null, prefillCount: String = "") {
         val form = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(18), dp(14), dp(18), dp(6))
@@ -1027,16 +1041,18 @@ class MainActivity : Activity() {
         form.addView(spacer(10))
         form.addView(text(t.service, 14f, pal.text, bold = true))
         val presetNames = Services.presets.map { it.name } + t.customService
-        val serviceSpinner = spinnerOf(presetNames, 0)
+        val serviceSpinner = spinnerOf(presetNames, prefillService.coerceIn(0, presetNames.size - 1))
         form.addView(serviceSpinner)
         form.addView(spacer(10))
         val (customBox, customField) = formField(
-            t.customService, t.customServiceHint, ""
+            t.customService, t.customServiceHint, prefillCustom
         )
-        customBox.visibility = View.GONE
+        customBox.visibility =
+            if (prefillService >= Services.presets.size) View.VISIBLE else View.GONE
         form.addView(customBox)
         val (urlBox, urlField) = formField(
-            t.serviceLink, t.serviceLinkHint, Services.presets[0].url
+            t.serviceLink, t.serviceLinkHint,
+            prefillUrl ?: Services.presets[prefillService.coerceIn(0, Services.presets.size - 1)].url
         )
         urlField.textDirection = View.TEXT_DIRECTION_LTR
         form.addView(urlBox)
@@ -1063,7 +1079,7 @@ class MainActivity : Activity() {
 
                 override fun onNothingSelected(parent: android.widget.AdapterView<*>?) {}
             }
-        val (countBox, countField) = formField(t.bulkCount, t.bulkCountHint, "")
+        val (countBox, countField) = formField(t.bulkCount, t.bulkCountHint, prefillCount)
         countField.inputType = InputType.TYPE_CLASS_NUMBER
         form.addView(countBox)
 
@@ -1109,9 +1125,16 @@ class MainActivity : Activity() {
             }
             dialogBuilder()
                 .setTitle(t.bulkAdd)
+                .setCancelable(false)
                 .setMessage(service + " × " + names.size + "\n" + preview)
                 .setPositiveButton(t.save) { _, _ -> createBulkAccounts(service, url, names) }
-                .setNegativeButton(t.cancel, null)
+                .setNegativeButton(t.cancel) { _, _ ->
+                    // Cancel keeps everything typed: reopen the form as it was.
+                    showBulkAddDialog(
+                        chosen, customField.text.toString(),
+                        urlField.text.toString(), countField.text.toString()
+                    )
+                }
                 .show()
             dialog.dismiss()
         }
@@ -1134,13 +1157,13 @@ class MainActivity : Activity() {
             AllTexts.urdu.actBulkAdded, AllTexts.english.actBulkAdded,
             service + " × " + names.size
         )
-        save()
+        val saved = save()
         render()
-        toast(t.bulkDone + " " + names.size)
+        if (saved) toast(t.bulkDone + " " + names.size)
     }
 
     /** Share many tasks out at once, one per line, to the best free accounts. */
-    private fun showBulkTasksDialog() {
+    private fun showBulkTasksDialog(prefillLines: String = "", prefillService: Int = 0) {
         val form = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(18), dp(14), dp(18), dp(6))
@@ -1154,10 +1177,11 @@ class MainActivity : Activity() {
             .filter { it.isNotBlank() }
             .distinctBy { it.lowercase() }
             .sortedBy { it.lowercase() }
-        val serviceSpinner = spinnerOf(listOf(t.allServices) + services, 0)
+        val serviceSpinner = spinnerOf(listOf(t.allServices) + services,
+            prefillService.coerceIn(0, services.size))
         form.addView(serviceSpinner)
         form.addView(spacer(10))
-        val (linesBox, linesField) = formField(t.taskLines, t.taskLinesHint, "", multi = true)
+        val (linesBox, linesField) = formField(t.taskLines, t.taskLinesHint, prefillLines, multi = true)
         linesField.minLines = 5
         form.addView(linesBox)
 
@@ -1169,7 +1193,8 @@ class MainActivity : Activity() {
             .create()
         dialog.show()
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-            val tasks = Logic.parseTaskLines(linesField.text.toString())
+            val parsed = Logic.parseTaskLinesResult(linesField.text.toString())
+            val tasks = parsed.tasks
             if (tasks.isEmpty()) {
                 toast(t.commandRequired)
                 return@setOnClickListener
@@ -1183,9 +1208,13 @@ class MainActivity : Activity() {
                 "• " + task + "  —  " + (account?.name ?: t.bulkTasksNoAccount)
             }
             val assigned = plan.count { it.second != null }
+            val tooManyNote = if (parsed.droppedCount > 0) {
+                "\n\n" + t.bulkTasksTooMany + " " + parsed.droppedCount
+            } else ""
             dialogBuilder()
                 .setTitle(t.bulkTasks)
-                .setMessage(t.bulkTasksPreview + "\n" + preview)
+                .setCancelable(false)
+                .setMessage(t.bulkTasksPreview + "\n" + preview + tooManyNote)
                 .setPositiveButton(t.save) { _, _ ->
                     val now = System.currentTimeMillis()
                     for ((task, account) in plan) {
@@ -1198,17 +1227,29 @@ class MainActivity : Activity() {
                             )
                         )
                     }
+                    var saved = true
                     if (assigned > 0) {
                         act(
                             AllTexts.urdu.actBulkTasks, AllTexts.english.actBulkTasks,
                             assigned.toString()
                         )
-                        save()
+                        saved = save()
                     }
                     render()
-                    toast(t.bulkTasksDone + " " + assigned + " / " + tasks.size)
+                    if (saved) toast(t.bulkTasksDone + " " + assigned + " / " + tasks.size)
+                    val kept = plan.filter { it.second == null }.map { it.first } +
+                        parsed.droppedLines
+                    if (kept.isNotEmpty()) {
+                        // Unassigned and over-cap tasks are never lost: show
+                        // them again so babar can retry when an account frees.
+                        toast(t.bulkTasksUnassignedKept)
+                        showBulkTasksDialog(kept.joinToString("\n"), chosen)
+                    }
                 }
-                .setNegativeButton(t.cancel, null)
+                .setNegativeButton(t.cancel) { _, _ ->
+                    // Cancel keeps everything typed: reopen the form as it was.
+                    showBulkTasksDialog(linesField.text.toString(), chosen)
+                }
                 .show()
             dialog.dismiss()
         }
@@ -1279,12 +1320,12 @@ class MainActivity : Activity() {
                 )
             )
             act(AllTexts.urdu.actCommandAdded, AllTexts.english.actCommandAdded, account.name)
-            save()
+            val saved = save()
             dialog.dismiss()
             render()
             if (copyAndOpenService) {
                 copyAndOpen(account, commandText)
-            } else {
+            } else if (saved) {
                 toast(t.commandSaved)
             }
         }
@@ -1408,8 +1449,8 @@ class MainActivity : Activity() {
                         .setMessage(command.text)
                         .setPositiveButton(t.delete) { _, _ ->
                             data.commands.removeAll { it.id == command.id }
-                            save(); render()
-                            toast(t.deleted)
+                            val saved = save(); render()
+                            if (saved) toast(t.deleted)
                         }
                         .setNegativeButton(t.cancel, null)
                         .show()
@@ -1513,7 +1554,128 @@ class MainActivity : Activity() {
         backupCard.addView(button(t.exportFile) { exportToFile() })
         backupCard.addView(spacer(6))
         backupCard.addView(button(t.importFile) { importFromFile() })
+        if (prefs().contains("data_before_import")) {
+            backupCard.addView(spacer(6))
+            val snapshotAt = prefs().getLong("data_before_import_at", 0L)
+            val undoLabel = t.undoImport +
+                if (snapshotAt > 0L) "\n" + formatTime(snapshotAt) else ""
+            backupCard.addView(button(undoLabel) {
+                val snapshot = prefs().getString("data_before_import", null)
+                val restored = snapshot?.let { Store.fromJson(it) }
+                if (restored == null) {
+                    // A broken snapshot must not leave a stuck button forever.
+                    prefs().edit().remove("data_before_import")
+                        .remove("data_before_import_at").commit()
+                    render()
+                    toast(t.importInvalid)
+                } else {
+                    dialogBuilder()
+                        .setTitle(t.undoImport)
+                        .setMessage(
+                            t.totalAccounts + ": " + restored.accounts.size +
+                                "  ·  " + t.commands + ": " + restored.commands.size +
+                                if (snapshotAt > 0L) "\n" + formatTime(snapshotAt) else ""
+                        )
+                        .setPositiveButton(t.save) { _, _ ->
+                            data = restored
+                            search = ""; filter = Filter.ALL; commandFilter = null
+                            // Remove the snapshot only after the save succeeds.
+                            if (save()) {
+                                prefs().edit().remove("data_before_import")
+                                    .remove("data_before_import_at").commit()
+                                toast(t.undoImportDone)
+                            }
+                            render()
+                        }
+                        .setNegativeButton(t.cancel, null)
+                        .show()
+                }
+            })
+        }
         content.addView(backupCard)
+
+        val corruptJson = prefs().getString("data_corrupt_backup", null)
+        if (!corruptJson.isNullOrBlank()) {
+            val corruptCard = card()
+            corruptCard.addView(text(t.corruptTitle, 16f, pal.amber, bold = true))
+            corruptCard.addView(spacer(4))
+            val corruptAt = prefs().getLong("data_corrupt_at", 0L)
+            corruptCard.addView(text(
+                t.corruptBody +
+                    if (corruptAt > 0L) "\n" + formatTime(corruptAt) else "",
+                13.5f, pal.muted
+            ))
+            corruptCard.addView(spacer(10))
+            corruptCard.addView(button(t.corruptShare) {
+                val intent = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_SUBJECT, "ai-accounts-control-broken-copy.json")
+                    putExtra(Intent.EXTRA_TEXT, corruptJson)
+                }
+                try {
+                    startActivity(Intent.createChooser(intent, t.corruptShare))
+                } catch (e: Exception) {
+                    toast(t.cannotOpen)
+                }
+            })
+            corruptCard.addView(spacer(6))
+            corruptCard.addView(button(t.corruptRestore) {
+                val restored = Store.fromJson(corruptJson)
+                if (restored == null) {
+                    toast(t.corruptStillBroken)
+                } else {
+                    dialogBuilder()
+                        .setTitle(t.corruptRestore)
+                        .setMessage(
+                            t.totalAccounts + ": " + restored.accounts.size +
+                                "  ·  " + t.commands + ": " + restored.commands.size
+                        )
+                        .setPositiveButton(t.save) { _, _ ->
+                            // Snapshot current data first, so this restore
+                            // can itself be undone from Settings.
+                            val snapshotOk = prefs().edit()
+                                .putString(
+                                    "data_before_import",
+                                    Store.toJson(data, System.currentTimeMillis())
+                                )
+                                .putLong(
+                                    "data_before_import_at",
+                                    System.currentTimeMillis()
+                                )
+                                .commit()
+                            if (!snapshotOk) {
+                                toast(t.saveFailed)
+                            } else {
+                                data = restored
+                                search = ""; filter = Filter.ALL; commandFilter = null
+                                if (save()) {
+                                    prefs().edit().remove("data_corrupt_backup")
+                                        .remove("data_corrupt_at").commit()
+                                    toast(t.corruptRestored)
+                                }
+                                render()
+                            }
+                        }
+                        .setNegativeButton(t.cancel, null)
+                        .show()
+                }
+            })
+            corruptCard.addView(spacer(6))
+            corruptCard.addView(button(t.corruptDelete, danger = true) {
+                dialogBuilder()
+                    .setTitle(t.corruptDelete)
+                    .setMessage(t.corruptBody)
+                    .setPositiveButton(t.delete) { _, _ ->
+                        prefs().edit().remove("data_corrupt_backup")
+                            .remove("data_corrupt_at").commit()
+                        render()
+                        toast(t.corruptDeleted)
+                    }
+                    .setNegativeButton(t.cancel, null)
+                    .show()
+            })
+            content.addView(corruptCard)
+        }
 
         val honesty = card()
         honesty.addView(text(t.honestyTitle, 16f, pal.amber, bold = true))
@@ -1526,7 +1688,7 @@ class MainActivity : Activity() {
         about.addView(text(t.appName, 16f, pal.text, bold = true))
         about.addView(
             text(
-                t.versionLabel + " 1.4  ·  " + t.totalAccounts + ": " + stats.totalAccounts +
+                t.versionLabel + " 1.5  ·  " + t.totalAccounts + ": " + stats.totalAccounts +
                     "  ·  " + t.commands + ": " + data.commands.size,
                 13.5f, pal.muted
             )
@@ -1542,8 +1704,17 @@ class MainActivity : Activity() {
                     search = ""
                     filter = Filter.ALL
                     commandFilter = null
-                    save(); render()
-                    toast(t.deleted)
+                    // Save the empty data first; only then remove the
+                    // broken copy and snapshot, so a failed save cannot
+                    // destroy the only recovery copies.
+                    if (save()) {
+                        prefs().edit()
+                            .remove("data_corrupt_backup").remove("data_corrupt_at")
+                            .remove("data_before_import").remove("data_before_import_at")
+                            .commit()
+                        toast(t.deleted)
+                    }
+                    render()
                 }
                 .setNegativeButton(t.cancel, null)
                 .show()
@@ -1629,25 +1800,54 @@ class MainActivity : Activity() {
                 } catch (e: Exception) {
                     null
                 }
-                val parsed = if (text.isNullOrBlank()) null else Store.fromJson(text)
-                if (parsed == null) {
+                val report = if (text.isNullOrBlank()) null else Store.parseReport(text)
+                if (report == null) {
                     toast(t.importInvalid)
                     return
                 }
+                val parsed = report.data
+                val details = StringBuilder()
+                details.append(t.importBody)
+                if (report.exportedAt > 0L) {
+                    details.append("\n").append(t.importExportedAt).append(" ")
+                        .append(formatTime(report.exportedAt))
+                }
+                details.append("\n").append(t.totalAccounts).append(": ")
+                    .append(parsed.accounts.size)
+                    .append("  ·  ").append(t.commands).append(": ")
+                    .append(parsed.commands.size)
+                if (report.droppedTotal > 0) {
+                    details.append("\n").append(t.importDropped).append(" ")
+                        .append(report.droppedTotal)
+                }
+                if (report.duplicateNames > 0) {
+                    details.append("\n").append(t.importDuplicateNames).append(" ")
+                        .append(report.duplicateNames)
+                }
                 dialogBuilder()
                     .setTitle(t.importTitle)
-                    .setMessage(
-                        t.importBody + "\n" + t.totalAccounts + ": " + parsed.accounts.size +
-                            "  ·  " + t.commands + ": " + parsed.commands.size
-                    )
+                    .setMessage(details.toString())
                     .setPositiveButton(t.importFile) { _, _ ->
+                        // Snapshot current data first, so a wrong restore
+                        // can be undone from Settings.
+                        val snapshotOk = prefs().edit()
+                            .putString(
+                                "data_before_import",
+                                Store.toJson(data, System.currentTimeMillis())
+                            )
+                            .putLong("data_before_import_at", System.currentTimeMillis())
+                            .commit()
+                        if (!snapshotOk) {
+                            toast(t.saveFailed)
+                            return@setPositiveButton
+                        }
                         data = parsed
                         search = ""
                         filter = Filter.ALL
                         commandFilter = null
                         act(AllTexts.urdu.actImported, AllTexts.english.actImported, t.appName)
-                        save(); render()
-                        toast(t.importDone)
+                        val saved = save(); render()
+                        if (saved) toast(t.importDone)
                     }
                     .setNegativeButton(t.cancel, null)
                     .show()
