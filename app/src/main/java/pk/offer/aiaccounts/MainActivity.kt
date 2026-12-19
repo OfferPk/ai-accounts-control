@@ -59,6 +59,18 @@ import java.util.Locale
 class MainActivity : Activity() {
 
     private enum class Tab { DASHBOARD, COMMANDS, ACTIVITY, SETTINGS }
+
+    /** Dashboard row with search/sort keys worked out once per render. */
+    private data class AccountRow(
+        val account: Account, val nameLower: String,
+        val serviceLower: String, val sortKey: String
+    )
+
+    /** Commands row with account and search text ready once per render. */
+    private data class CommandRow(
+        val command: CommandItem, val account: Account?,
+        val textLower: String, val accountLower: String
+    )
     private enum class Filter { ALL, ON, OPEN, PERMISSION, CREDIT_LOW }
 
     private var data = AppData()
@@ -74,6 +86,12 @@ class MainActivity : Activity() {
     private var commandFilter: CommandStatus? = null
     private var search = ""
     private var commandSearch = ""
+    // Page limits: at most this many cards are built at once, with the
+    // exact shown/total on the "show more" button. Tab, filter or
+    // search changes go back to the first page.
+    private var dashboardShown = Logic.PAGE_SIZE
+    private var commandsShown = Logic.PAGE_SIZE
+    private var activityShown = Logic.PAGE_SIZE
 
     private lateinit var root: LinearLayout
     private lateinit var content: LinearLayout
@@ -178,11 +196,18 @@ class MainActivity : Activity() {
         }
     }
 
-    /** Saves everything; a failed save is told to babar, never hidden. */
+    /**
+     * Saves everything; a failed save is told to babar, never hidden.
+     * The phone's own copy is compact JSON (same schema, smaller and
+     * faster to write); only the backup file babar keeps is pretty.
+     */
     private fun save(): Boolean {
         val ok = try {
             prefs().edit()
-                .putString("data", Store.toJson(data, System.currentTimeMillis()))
+                .putString(
+                    "data",
+                    Store.toJson(data, System.currentTimeMillis(), pretty = false)
+                )
                 .putString("lang", if (urdu) "ur" else "en")
                 .putString("theme", themeChoice)
                 .putBoolean("dark", dark)
@@ -193,6 +218,44 @@ class MainActivity : Activity() {
         if (!ok) toast(t.saveFailed)
         return ok
     }
+
+    /** Language/theme change only: the whole data is not rewritten. */
+    private fun savePrefsOnly() {
+        val ok = try {
+            prefs().edit()
+                .putString("lang", if (urdu) "ur" else "en")
+                .putString("theme", themeChoice)
+                .putBoolean("dark", dark)
+                .commit()
+        } catch (e: Exception) {
+            false
+        }
+        if (!ok) toast(t.saveFailed)
+    }
+
+    /** Size of the backup file as export/share would write it. */
+    private fun backupBytes(): Int =
+        backupJson().toByteArray(Charsets.UTF_8).size
+
+    /**
+     * True (with the reason told) when the data is too large for a NEW
+     * record, so the app's own backup always fits back through the
+     * import cap. Editing, deleting and opening never call this.
+     */
+    private fun newRecordBlockedBySize(): Boolean {
+        if (!Logic.backupTooLargeForNew(backupBytes())) return false
+        toast(t.dataSizeWarn)
+        return true
+    }
+
+    /** Tells babar exactly which field is too long and its limit. */
+    private fun fieldTooLongToast(label: String, kind: Logic.FieldKind) {
+        toast(label + " — " + t.fieldTooLong + " " + Logic.fieldLimit(kind))
+    }
+
+    /** "Show more (50 / 213)" — exact shown and total, 48dp tall. */
+    private fun showMoreButton(shown: Int, total: Int, onMore: () -> Unit): Button =
+        button(t.showMore + " (" + shown + " / " + total + ")") { onMore() }
 
     private fun act(urduLabel: String, englishLabel: String, accountName: String) {
         Logic.addActivity(
@@ -205,7 +268,26 @@ class MainActivity : Activity() {
 
     // ---------- undo delete + backup reminder (v1.8) ----------
 
+    /**
+     * Parsed undo copies, keyed by slot with (deleted-at, length, hash).
+     * The banner renders on every repaint; without this the undo JSON
+     * was parsed again each time. Expiry is still checked on every
+     * read, and every write, restore, dismiss or clear drops the entry.
+     * Restoring copies records out of the cached data, never mutates it.
+     */
+    private data class UndoCacheEntry(
+        val at: Long, val length: Int, val hash: Int, val data: AppData
+    )
+
+    private val undoCache = mutableMapOf<String, UndoCacheEntry>()
+
+    private fun clearUndoSlot(jsonKey: String, atKey: String) {
+        undoCache.remove(jsonKey)
+        prefs().edit().remove(jsonKey).remove(atKey).commit()
+    }
+
     private fun clearUndoSlots() {
+        undoCache.clear()
         prefs().edit()
             .remove("deleted_account_undo").remove("deleted_account_at")
             .remove("deleted_command_undo").remove("deleted_command_at")
@@ -214,17 +296,28 @@ class MainActivity : Activity() {
 
     /** Reads one undo slot; an expired or broken copy is cleared, never stuck. */
     private fun undoSlot(jsonKey: String, atKey: String): AppData? {
-        val json = prefs().getString(jsonKey, null) ?: return null
+        val json = prefs().getString(jsonKey, null) ?: run {
+            undoCache.remove(jsonKey)
+            return null
+        }
         val at = prefs().getLong(atKey, 0L)
-        val parsed = if (Logic.undoSlotExpired(at, System.currentTimeMillis())) {
-            null
-        } else {
-            Store.fromJson(json)?.takeIf {
-                it.accounts.isNotEmpty() || it.commands.isNotEmpty()
-            }
+        if (Logic.undoSlotExpired(at, System.currentTimeMillis())) {
+            clearUndoSlot(jsonKey, atKey)
+            return null
+        }
+        val cached = undoCache[jsonKey]
+        if (cached != null && cached.at == at &&
+            cached.length == json.length && cached.hash == json.hashCode()
+        ) {
+            return cached.data
+        }
+        val parsed = Store.fromJson(json)?.takeIf {
+            it.accounts.isNotEmpty() || it.commands.isNotEmpty()
         }
         if (parsed == null) {
-            prefs().edit().remove(jsonKey).remove(atKey).commit()
+            clearUndoSlot(jsonKey, atKey)
+        } else {
+            undoCache[jsonKey] = UndoCacheEntry(at, json.length, json.hashCode(), parsed)
         }
         return parsed
     }
@@ -256,15 +349,13 @@ class MainActivity : Activity() {
                         )
                     }
                     if (save()) {
-                        prefs().edit().remove("deleted_account_undo")
-                            .remove("deleted_account_at").commit()
+                        clearUndoSlot("deleted_account_undo", "deleted_account_at")
                         toast(t.undoRestored)
                     }
                     render()
                 },
                 button(t.undoDismiss) {
-                    prefs().edit().remove("deleted_account_undo")
-                        .remove("deleted_account_at").commit()
+                    clearUndoSlot("deleted_account_undo", "deleted_account_at")
                     render()
                 }
             ))
@@ -288,8 +379,9 @@ class MainActivity : Activity() {
                         // Restored earlier but the save failed: save again
                         // before clearing the only undo copy.
                         if (save()) {
-                            prefs().edit().remove("deleted_command_undo")
-                                .remove("deleted_command_at").commit()
+                            clearUndoSlot(
+                                "deleted_command_undo", "deleted_command_at"
+                            )
                             toast(t.undoRestored)
                         }
                     } else if (Logic.restoreDeletedCommand(data, command)) {
@@ -298,8 +390,9 @@ class MainActivity : Activity() {
                             data.accountById(command.accountId)?.name ?: "—"
                         )
                         if (save()) {
-                            prefs().edit().remove("deleted_command_undo")
-                                .remove("deleted_command_at").commit()
+                            clearUndoSlot(
+                                "deleted_command_undo", "deleted_command_at"
+                            )
                             toast(t.undoRestored)
                         }
                     } else if (account != null && account.id == command.accountId) {
@@ -309,15 +402,13 @@ class MainActivity : Activity() {
                     } else {
                         // Account truly gone: clear the slot so no dead
                         // button stays on screen.
-                        prefs().edit().remove("deleted_command_undo")
-                            .remove("deleted_command_at").commit()
+                        clearUndoSlot("deleted_command_undo", "deleted_command_at")
                         toast(t.undoAccountGone)
                     }
                     render()
                 },
                 button(t.undoDismiss) {
-                    prefs().edit().remove("deleted_command_undo")
-                        .remove("deleted_command_at").commit()
+                    clearUndoSlot("deleted_command_undo", "deleted_command_at")
                     render()
                 }
             ))
@@ -549,7 +640,7 @@ class MainActivity : Activity() {
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         )
         header.addView(button(if (urdu) "EN" else "اردو") {
-            urdu = !urdu; save(); render()
+            urdu = !urdu; savePrefsOnly(); render()
         }.apply {
             minWidth = dp(48)
             minimumWidth = dp(48)
@@ -561,7 +652,7 @@ class MainActivity : Activity() {
             layoutParams = LinearLayout.LayoutParams(dp(6), 1)
         })
         header.addView(button(if (dark) t.light else t.dark) {
-            themeChoice = if (dark) "light" else "dark"; save(); render()
+            themeChoice = if (dark) "light" else "dark"; savePrefsOnly(); render()
         }.apply {
             minWidth = dp(48)
             minimumWidth = dp(48)
@@ -634,7 +725,13 @@ class MainActivity : Activity() {
             background = rounded(if (selected) pal.accent else pal.card, pal.cardEdge)
             setTextColor(if (selected) pal.onAccent else pal.text)
             if (selected) setTypeface(typeface, Typeface.BOLD)
-            setOnClickListener { tab = target; render(resetScroll = true) }
+            setOnClickListener {
+                tab = target
+                dashboardShown = Logic.PAGE_SIZE
+                commandsShown = Logic.PAGE_SIZE
+                activityShown = Logic.PAGE_SIZE
+                render(resetScroll = true)
+            }
         }
         val lp = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         lp.marginEnd = dp(6)
@@ -787,7 +884,11 @@ class MainActivity : Activity() {
                     setPadding(dp(2), dp(4), dp(2), dp(4))
                     background = rounded(if (selected) pal.accent else pal.chipBg, pal.cardEdge, 20)
                     setTextColor(if (selected) pal.onAccent else pal.text)
-                    setOnClickListener { filter = value; render() }
+                    setOnClickListener {
+                        filter = value
+                        dashboardShown = Logic.PAGE_SIZE
+                        render()
+                    }
                 }
                 val lp = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
                 lp.marginEnd = if (filterCount == 2 || filterCount == 4) 0 else dp(5)
@@ -804,36 +905,59 @@ class MainActivity : Activity() {
 
             val listBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
             content.addView(listBox)
+            // Search/sort keys and per-account counts are worked out
+            // once for this render; each search keystroke only filters
+            // the ready rows and builds one page of cards.
+            val counts = Logic.accountCounts(data, now)
+            val rows = data.accounts.map { account ->
+                AccountRow(
+                    account, account.name.lowercase(),
+                    account.service.lowercase(), Logic.naturalNameKey(account.name)
+                )
+            }.sortedWith(
+                compareByDescending<AccountRow> { it.account.isOn }
+                    .thenBy {
+                        when (it.account.state) {
+                            AccountState.OPEN -> 0
+                            AccountState.PERMISSION -> 1
+                            AccountState.CLOSED -> 2
+                        }
+                    }
+                    .thenBy { it.sortKey }
+            )
             fun fillList() {
                 listBox.removeAllViews()
-                val shown = data.accounts.filter { account ->
+                val q = Logic.normalizedQuery(search)
+                val shown = rows.filter { row ->
+                    val account = row.account
                     val matchesFilter = when (filter) {
                         Filter.ALL -> true
                         Filter.ON -> account.isOn
                         Filter.OPEN -> account.isOn && account.state == AccountState.OPEN
                         Filter.PERMISSION -> account.isOn && account.state == AccountState.PERMISSION
-                        Filter.CREDIT_LOW -> Logic.isCreditLow(account, System.currentTimeMillis())
+                        Filter.CREDIT_LOW -> Logic.isCreditLow(account, now)
                     }
-                    val q = search.trim().lowercase()
                     val matchesSearch = q.isEmpty() ||
-                        account.name.lowercase().contains(q) ||
-                        account.service.lowercase().contains(q)
+                        row.nameLower.contains(q) || row.serviceLower.contains(q)
                     matchesFilter && matchesSearch
-                }.sortedWith(
-                    compareByDescending<Account> { it.isOn }
-                        .thenBy {
-                            when (it.state) {
-                                AccountState.OPEN -> 0
-                                AccountState.PERMISSION -> 1
-                                AccountState.CLOSED -> 2
-                            }
-                        }
-                        .thenBy { Logic.naturalNameKey(it.name) }
-                )
+                }
                 if (shown.isEmpty()) {
                     listBox.addView(text(t.noMatch, 14f, pal.muted))
-                } else {
-                    for (account in shown) listBox.addView(accountCard(account))
+                    return
+                }
+                val window = Logic.pageWindow(shown.size, dashboardShown)
+                dashboardShown = window.shown
+                for (row in shown.take(window.shown)) {
+                    listBox.addView(
+                        accountCard(row.account, counts[row.account.id], now)
+                    )
+                }
+                if (window.hasMore) {
+                    listBox.addView(showMoreButton(window.shown, window.total) {
+                        dashboardShown =
+                            Logic.nextPageShown(dashboardShown, window.total)
+                        fillList()
+                    })
                 }
             }
             fillList()
@@ -842,6 +966,7 @@ class MainActivity : Activity() {
                 override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
                 override fun afterTextChanged(s: Editable?) {
                     search = s?.toString() ?: ""
+                    dashboardShown = Logic.PAGE_SIZE
                     fillList()
                 }
             })
@@ -863,8 +988,9 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun accountCard(account: Account): LinearLayout {
-        val now = System.currentTimeMillis()
+    private fun accountCard(
+        account: Account, counts: Logic.AccountCounts?, now: Long
+    ): LinearLayout {
         val card = card()
 
         val titleRow = LinearLayout(this).apply {
@@ -916,12 +1042,12 @@ class MainActivity : Activity() {
         card.addView(chipRow)
         card.addView(spacer(6))
 
-        val last = Logic.lastCommandAt(data, account.id)
+        val last = counts?.lastAt
         card.addView(
             text(
-                t.todayCommands + ": " + Logic.todayCountFor(data, account.id, now) +
-                    "   ·   " + t.total + ": " + Logic.totalCountFor(data, account.id) +
-                    "   ·   " + t.activeCommands + ": " + Logic.activeCountFor(data, account.id),
+                t.todayCommands + ": " + (counts?.today ?: 0) +
+                    "   ·   " + t.total + ": " + (counts?.total ?: 0) +
+                    "   ·   " + t.activeCommands + ": " + (counts?.active ?: 0),
                 13.5f, pal.muted
             )
         )
@@ -1096,6 +1222,7 @@ class MainActivity : Activity() {
             .setMessage(account.name + "\n" + t.deleteAccountBody)
             .setPositiveButton(t.delete) { _, _ ->
                 // Undo copy first: if it cannot be saved, do not delete.
+                undoCache.remove("deleted_account_undo")
                 val slotOk = prefs().edit()
                     .putString(
                         "deleted_account_undo",
@@ -1350,10 +1477,9 @@ class MainActivity : Activity() {
                 toast(t.nameRequired)
                 return@setOnClickListener
             }
-            val nameKey = name.replace(Regex("\\s+"), " ").lowercase()
             val duplicate = data.accounts.any { other ->
                 other.id != existing?.id &&
-                    other.name.trim().replace(Regex("\\s+"), " ").lowercase() == nameKey
+                    Logic.nameKey(other.name) == Logic.nameKey(name)
             }
             if (duplicate) {
                 toast(t.nameTaken)
@@ -1376,6 +1502,47 @@ class MainActivity : Activity() {
             }
             // "claude" typed by hand becomes the preset's own name "Claude".
             val service = Services.presetFor(typedService)?.name ?: typedService
+            // Length limits, grandfather rule: an already-longer stored
+            // value may be saved unchanged or shortened, never lengthened,
+            // and nothing is silently cut. The dialog stays open with the
+            // typed text exactly as written.
+            val creditNote = creditField.text.toString().trim()
+            when {
+                Logic.fieldTooLong(Logic.FieldKind.NAME, name, existing?.name) -> {
+                    fieldTooLongToast(t.accountName, Logic.FieldKind.NAME)
+                    return@setOnClickListener
+                }
+                Logic.fieldTooLong(
+                    Logic.FieldKind.SERVICE, service, existing?.service
+                ) -> {
+                    fieldTooLongToast(t.service, Logic.FieldKind.SERVICE)
+                    return@setOnClickListener
+                }
+                Logic.fieldTooLong(Logic.FieldKind.LINK, url, existing?.url) -> {
+                    fieldTooLongToast(t.serviceLink, Logic.FieldKind.LINK)
+                    return@setOnClickListener
+                }
+                Logic.fieldTooLong(
+                    Logic.FieldKind.CREDIT_NOTE, creditNote, existing?.creditNote
+                ) -> {
+                    fieldTooLongToast(
+                        t.creditNoteLabel, Logic.FieldKind.CREDIT_NOTE
+                    )
+                    return@setOnClickListener
+                }
+            }
+            if (existing == null) {
+                // Only a NEW account can be stopped by the limits;
+                // editing an existing one always works.
+                if (Logic.remainingAccounts(data.accounts.size) < 1) {
+                    toast(
+                        t.accountLimitReached + " " + Logic.MAX_ACCOUNTS +
+                            "\n" + t.totalAccounts + ": " + data.accounts.size
+                    )
+                    return@setOnClickListener
+                }
+                if (newRecordBlockedBySize()) return@setOnClickListener
+            }
             val state = states[stateSpinner.selectedItemPosition]
             val nowSave = System.currentTimeMillis()
             // -1 = keep current future time, 0 = no time, else epoch millis.
@@ -1394,7 +1561,7 @@ class MainActivity : Activity() {
                 val account = Account(
                     id = Logic.newId(), name = name, service = service, url = url,
                     isOn = onCheck.isChecked, state = state,
-                    creditNote = creditField.text.toString().trim(),
+                    creditNote = creditNote,
                     creditLow = creditLowCheck.isChecked,
                     createdAt = nowSave,
                     creditResetAt = chosenResetAt,
@@ -1409,7 +1576,7 @@ class MainActivity : Activity() {
                 existing.url = url
                 existing.isOn = onCheck.isChecked
                 existing.state = state
-                existing.creditNote = creditField.text.toString().trim()
+                existing.creditNote = creditNote
                 existing.creditLow = creditLowCheck.isChecked
                 existing.creditResetAt = chosenResetAt
                 act(AllTexts.urdu.actAccountEdited, AllTexts.english.actAccountEdited, name)
@@ -1502,6 +1669,14 @@ class MainActivity : Activity() {
                 toast(t.linkInvalid)
                 return@setOnClickListener
             }
+            if (Logic.fieldTooLong(Logic.FieldKind.SERVICE, service, null)) {
+                fieldTooLongToast(t.service, Logic.FieldKind.SERVICE)
+                return@setOnClickListener
+            }
+            if (Logic.fieldTooLong(Logic.FieldKind.LINK, url, null)) {
+                fieldTooLongToast(t.serviceLink, Logic.FieldKind.LINK)
+                return@setOnClickListener
+            }
             val count = countField.text.toString().trim().toIntOrNull() ?: 0
             val names = Logic.bulkAccountNames(
                 service, count, data.accounts.map { it.name }
@@ -1510,6 +1685,19 @@ class MainActivity : Activity() {
                 toast(t.bulkInvalid)
                 return@setOnClickListener
             }
+            // All or nothing: a bulk add that would pass the account
+            // limit adds none of them, with the exact remaining count,
+            // instead of silently adding only part of the list.
+            val remaining = Logic.remainingAccounts(data.accounts.size)
+            if (names.size > remaining) {
+                toast(
+                    t.accountLimitReached + " " + Logic.MAX_ACCOUNTS +
+                        "\n" + t.totalAccounts + ": " + data.accounts.size +
+                        "  ·  " + names.size + " > " + remaining
+                )
+                return@setOnClickListener
+            }
+            if (newRecordBlockedBySize()) return@setOnClickListener
             // Preview first, so a mistyped 50 instead of 5 is caught here.
             val preview = if (names.size <= 4) {
                 names.joinToString(", ")
@@ -1590,25 +1778,60 @@ class MainActivity : Activity() {
             val parsed = Logic.parseTaskLinesResult(linesField.text.toString())
             val tasks = parsed.tasks
             if (tasks.isEmpty()) {
-                toast(t.commandRequired)
+                // Every line too long: say so exactly; the typed text
+                // stays in the open dialog, nothing is lost.
+                if (parsed.tooLongCount > 0) {
+                    toast(
+                        t.bulkTasksTooLong + " " + Logic.MAX_BULK_TASK_CHARS +
+                            "  ·  " + parsed.tooLongCount
+                    )
+                } else {
+                    toast(t.commandRequired)
+                }
                 return@setOnClickListener
             }
             val chosen = serviceSpinner.selectedItemPosition
             val service = if (chosen == 0) null else services[chosen - 1]
+            // Only as many new commands as the limit (and data size)
+            // allows are planned; the rest come back through the same
+            // kept-lines path as unassigned and over-cap tasks, counted
+            // exactly in the preview. Nothing is silently dropped.
+            val sizeBlocked = Logic.backupTooLargeForNew(backupBytes())
+            val capacity = if (sizeBlocked) 0
+                else Logic.remainingCommands(data.commands.size)
+            val plannedTasks = tasks.take(capacity)
+            val overCapacity = tasks.drop(capacity)
             val plan = Logic.distributeTasks(
-                data, tasks, service, System.currentTimeMillis()
+                data, plannedTasks, service, System.currentTimeMillis()
             )
             val preview = plan.joinToString("\n") { (task, account) ->
                 "• " + task + "  —  " + (account?.name ?: t.bulkTasksNoAccount)
             }
             val assigned = plan.count { it.second != null }
-            val tooManyNote = if (parsed.droppedCount > 0) {
-                "\n\n" + t.bulkTasksTooMany + " " + parsed.droppedCount
-            } else ""
+            val notes = StringBuilder()
+            if (parsed.droppedCount > 0) {
+                notes.append("\n\n").append(t.bulkTasksTooMany)
+                    .append(" ").append(parsed.droppedCount)
+            }
+            if (parsed.tooLongCount > 0) {
+                notes.append("\n\n").append(t.bulkTasksTooLong)
+                    .append(" ").append(Logic.MAX_BULK_TASK_CHARS)
+                    .append("  ·  ").append(parsed.tooLongCount)
+            }
+            if (overCapacity.isNotEmpty()) {
+                notes.append("\n\n")
+                    .append(
+                        if (sizeBlocked) t.dataSizeWarn
+                        else t.commandLimitReached + " " + Logic.MAX_COMMANDS
+                    )
+                    .append("  ·  ").append(overCapacity.size)
+            }
             dialogBuilder()
                 .setTitle(t.bulkTasks)
                 .setCancelable(false)
-                .setMessage(t.bulkTasksPreview + "\n" + preview + tooManyNote)
+                .setMessage(
+                    t.bulkTasksPreview + "\n" + preview + notes.toString()
+                )
                 .setPositiveButton(t.save) { _, _ ->
                     val now = System.currentTimeMillis()
                     for ((task, account) in plan) {
@@ -1632,10 +1855,11 @@ class MainActivity : Activity() {
                     render()
                     if (saved) toast(t.bulkTasksDone + " " + assigned + " / " + tasks.size)
                     val kept = plan.filter { it.second == null }.map { it.first } +
-                        parsed.droppedLines
+                        overCapacity + parsed.droppedLines + parsed.tooLongLines
                     if (kept.isNotEmpty()) {
-                        // Unassigned and over-cap tasks are never lost: show
-                        // them again so babar can retry when an account frees.
+                        // Unassigned, over-cap, over-limit and too-long
+                        // tasks are never lost: show them again so babar
+                        // can retry when an account frees or space opens.
                         toast(t.bulkTasksUnassignedKept)
                         showBulkTasksDialog(kept.joinToString("\n"), chosen)
                     }
@@ -1651,8 +1875,10 @@ class MainActivity : Activity() {
 
     // ---------- command form ----------
 
-    private fun warningText(account: Account): String =
-        Logic.accountWarnings(data, account, System.currentTimeMillis())
+    private fun warningText(
+        account: Account, counts: Map<String, Logic.AccountCounts>
+    ): String =
+        Logic.accountWarnings(account, System.currentTimeMillis(), counts)
             .joinToString("\n") { warning ->
                 "⚠ " + when (warning) {
                     Logic.AccountWarning.NO_LINK -> t.warnNoLink
@@ -1682,12 +1908,18 @@ class MainActivity : Activity() {
             layoutDirection = if (urdu) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
         }
         val now = System.currentTimeMillis()
-        val ordered = data.accounts.sortedWith(
-            compareByDescending<Account> { it.isOn }.thenBy { Logic.naturalNameKey(it.name) }
-        )
+        // Counts once for the whole dialog; picker changes only look up.
+        val counts = Logic.accountCounts(data, now)
+        val ordered = data.accounts
+            .map { it to Logic.naturalNameKey(it.name) }
+            .sortedWith(
+                compareByDescending<Pair<Account, String>> { it.first.isOn }
+                    .thenBy { it.second }
+            )
+            .map { it.first }
         val warningView = text("", 13f, pal.amber)
         fun refreshWarning(account: Account) {
-            val warning = warningText(account)
+            val warning = warningText(account, counts)
             warningView.text = warning
             warningView.visibility = if (warning.isEmpty()) View.GONE else View.VISIBLE
         }
@@ -1762,6 +1994,27 @@ class MainActivity : Activity() {
             if (commandText.isEmpty()) {
                 toast(t.commandRequired)
                 return
+            }
+            // Length limit, grandfather rule on edit: an already-longer
+            // command may be saved unchanged or shortened, never
+            // lengthened. Dialog stays open, typed text kept.
+            if (Logic.fieldTooLong(
+                    Logic.FieldKind.COMMAND_TEXT, commandText, editing?.text
+                )
+            ) {
+                fieldTooLongToast(t.commandText, Logic.FieldKind.COMMAND_TEXT)
+                return
+            }
+            if (editing == null) {
+                // Only a NEW command can be stopped by the limits.
+                if (Logic.remainingCommands(data.commands.size) < 1) {
+                    toast(
+                        t.commandLimitReached + " " + Logic.MAX_COMMANDS +
+                            "\n" + t.commands + ": " + data.commands.size
+                    )
+                    return
+                }
+                if (newRecordBlockedBySize()) return
             }
             val account = fixedAccount ?: ordered[accountSpinner!!.selectedItemPosition]
             val saveNow = System.currentTimeMillis()
@@ -1856,7 +2109,11 @@ class MainActivity : Activity() {
                 setPadding(dp(2), dp(4), dp(2), dp(4))
                 background = rounded(if (selected) pal.accent else pal.chipBg, pal.cardEdge, 20)
                 setTextColor(if (selected) pal.onAccent else pal.text)
-                setOnClickListener { commandFilter = value; render() }
+                setOnClickListener {
+                    commandFilter = value
+                    commandsShown = Logic.PAGE_SIZE
+                    render()
+                }
             }
             val lp = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             lp.marginEnd = dp(5)
@@ -1870,19 +2127,29 @@ class MainActivity : Activity() {
 
         val listBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         content.addView(listBox)
+        // Account lookup is a map, search text is lowered once per
+        // render, and rows are sorted once; each keystroke only filters
+        // ready rows and builds one page of cards.
+        val accountsById = Logic.accountsById(data)
+        val rows = data.commands.map { command ->
+            val account = accountsById[command.accountId]
+            CommandRow(
+                command, account, command.text.lowercase(),
+                ((account?.name ?: "") + "\n" + (account?.service ?: ""))
+                    .lowercase()
+            )
+        }.sortedWith(
+            compareBy<CommandRow> { it.command.status.ordinal }
+                .thenByDescending { it.command.createdAt }
+        )
         fun fillList() {
             listBox.removeAllViews()
-            val shown = data.commands
-                .filter { command ->
-                    (commandFilter == null || command.status == commandFilter) &&
-                        Logic.commandMatches(
-                            command, data.accountById(command.accountId), commandSearch
-                        )
-                }
-                .sortedWith(
-                    compareBy<CommandItem> { it.status.ordinal }
-                        .thenByDescending { it.createdAt }
-                )
+            val q = Logic.normalizedQuery(commandSearch)
+            val shown = rows.filter { row ->
+                (commandFilter == null || row.command.status == commandFilter) &&
+                    (q.isEmpty() || row.textLower.contains(q) ||
+                        row.accountLower.contains(q))
+            }
             if (shown.isEmpty()) {
                 listBox.addView(
                     text(
@@ -1894,10 +2161,18 @@ class MainActivity : Activity() {
                 )
                 return
             }
-            for (command in shown) {
-                val account = data.accountById(command.accountId)
+            val window = Logic.pageWindow(shown.size, commandsShown)
+            commandsShown = window.shown
+            for (row in shown.take(window.shown)) {
+                val command = row.command
+                val account = row.account
                 val card = card()
-                card.addView(text(command.text, 15.5f, pal.text))
+                // Card shows at most 8 lines; the full text is in Edit,
+                // Copy and the delete confirmation, never cut in data.
+                card.addView(text(command.text, 15.5f, pal.text).apply {
+                    maxLines = 8
+                    ellipsize = TextUtils.TruncateAt.END
+                })
                 card.addView(spacer(4))
                 val meta = LinearLayout(this).apply {
                     orientation = LinearLayout.HORIZONTAL
@@ -1966,6 +2241,7 @@ class MainActivity : Activity() {
                             .setPositiveButton(t.delete) { _, _ ->
                                 // Undo copy first, in its own slot so an
                                 // account undo is never erased by this.
+                                undoCache.remove("deleted_command_undo")
                                 val slotOk = prefs().edit()
                                     .putString(
                                         "deleted_command_undo",
@@ -2029,6 +2305,12 @@ class MainActivity : Activity() {
                 }
                 listBox.addView(card)
             }
+            if (window.hasMore) {
+                listBox.addView(showMoreButton(window.shown, window.total) {
+                    commandsShown = Logic.nextPageShown(commandsShown, window.total)
+                    fillList()
+                })
+            }
         }
         fillList()
         searchBox.addTextChangedListener(object : TextWatcher {
@@ -2036,6 +2318,7 @@ class MainActivity : Activity() {
             override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
             override fun afterTextChanged(s: Editable?) {
                 commandSearch = s?.toString() ?: ""
+                commandsShown = Logic.PAGE_SIZE
                 fillList()
             }
         })
@@ -2081,13 +2364,24 @@ class MainActivity : Activity() {
             content.addView(text(t.noActivity, 14f, pal.muted))
             return
         }
+        // One page at a time, exact shown/total on the button; the
+        // repaint keeps the scroll position.
+        val window = Logic.pageWindow(data.activity.size, activityShown)
+        activityShown = window.shown
         val card = card()
-        for (item in data.activity) {
+        for (item in data.activity.take(window.shown)) {
             card.addView(text(if (urdu) item.urdu else item.english, 14.5f, pal.text))
             card.addView(text(formatTime(item.at), 12f, pal.muted))
             card.addView(spacer(8))
         }
         content.addView(card)
+        if (window.hasMore) {
+            content.addView(showMoreButton(window.shown, window.total) {
+                activityShown = Logic.nextPageShown(activityShown, window.total)
+                render()
+            })
+            content.addView(spacer(8))
+        }
         content.addView(button(t.clearActivity, danger = true) {
             dialogBuilder()
                 .setTitle(t.clearActivity)
@@ -2107,21 +2401,21 @@ class MainActivity : Activity() {
         langCard.addView(text(t.language, 16f, pal.text, bold = true))
         langCard.addView(spacer(8))
         langCard.addView(row(
-            button("اردو", primary = urdu) { urdu = true; save(); render() },
-            button("English", primary = !urdu) { urdu = false; save(); render() }
+            button("اردو", primary = urdu) { urdu = true; savePrefsOnly(); render() },
+            button("English", primary = !urdu) { urdu = false; savePrefsOnly(); render() }
         ))
         langCard.addView(spacer(12))
         langCard.addView(text(t.theme, 16f, pal.text, bold = true))
         langCard.addView(spacer(8))
         langCard.addView(row(
             button(t.themeSystem, primary = themeChoice == "system") {
-                themeChoice = "system"; save(); render()
+                themeChoice = "system"; savePrefsOnly(); render()
             },
             button(t.dark, primary = themeChoice == "dark") {
-                themeChoice = "dark"; save(); render()
+                themeChoice = "dark"; savePrefsOnly(); render()
             },
             button(t.light, primary = themeChoice == "light") {
-                themeChoice = "light"; save(); render()
+                themeChoice = "light"; savePrefsOnly(); render()
             }
         ))
         content.addView(langCard)
@@ -2142,6 +2436,24 @@ class MainActivity : Activity() {
         )
         backupCard.addView(spacer(6))
         backupCard.addView(text(t.backupUninstallWarning, 13.5f, pal.amber))
+        backupCard.addView(spacer(6))
+        // Data size once per Settings render: counts and the backup
+        // file size, with a clear warning before it can grow past the
+        // size that still fits back through import.
+        val dataBytes = backupBytes()
+        val dataTooLarge = Logic.backupTooLargeForNew(dataBytes)
+        backupCard.addView(
+            text(
+                t.dataSize + ": " + Logic.formatDataSize(dataBytes) +
+                    "  ·  " + t.totalAccounts + ": " + data.accounts.size +
+                    "  ·  " + t.commands + ": " + data.commands.size,
+                13.5f, if (dataTooLarge) pal.amber else pal.muted
+            )
+        )
+        if (dataTooLarge) {
+            backupCard.addView(spacer(4))
+            backupCard.addView(text(t.dataSizeWarn, 13.5f, pal.amber))
+        }
         backupCard.addView(spacer(10))
         backupCard.addView(button(t.exportShare, primary = true) { shareBackup() })
         backupCard.addView(spacer(6))
@@ -2231,7 +2543,10 @@ class MainActivity : Activity() {
                             val snapshotOk = prefs().edit()
                                 .putString(
                                     "data_before_import",
-                                    Store.toJson(data, System.currentTimeMillis())
+                                    Store.toJson(
+                                        data, System.currentTimeMillis(),
+                                        pretty = false
+                                    )
                                 )
                                 .putLong(
                                     "data_before_import_at",
@@ -2311,6 +2626,7 @@ class MainActivity : Activity() {
                         // Undo copies and backup times go too: erased data
                         // must not come back, and an old backup time would
                         // hide the reminder for the new data.
+                        undoCache.clear()
                         prefs().edit()
                             .remove("data_corrupt_backup").remove("data_corrupt_at")
                             .remove("data_before_import").remove("data_before_import_at")
@@ -2407,10 +2723,12 @@ class MainActivity : Activity() {
                 }
             }
             REQUEST_IMPORT -> {
+                var fileTooBig = false
                 val text = try {
                     contentResolver.openInputStream(uri)?.use { input ->
-                        // Cap the read so a huge wrong file cannot kill the app;
-                        // a real backup of this app is far below this size.
+                        // Cap the read so a huge wrong file cannot kill the
+                        // app. Too big gets its own clear message, apart
+                        // from a file that is simply not this app's backup.
                         val limit = 5 * 1024 * 1024
                         val buffer = ByteArray(limit + 1)
                         var read = 0
@@ -2419,15 +2737,39 @@ class MainActivity : Activity() {
                             if (n < 0) break
                             read += n
                         }
-                        if (read > limit) null
-                        else String(buffer, 0, read, Charsets.UTF_8)
+                        if (read > limit) {
+                            fileTooBig = true
+                            null
+                        } else String(buffer, 0, read, Charsets.UTF_8)
                     }
                 } catch (e: Exception) {
                     null
                 }
+                if (fileTooBig) {
+                    toast(t.importTooBig)
+                    return
+                }
                 val report = if (text.isNullOrBlank()) null else Store.parseReport(text)
                 if (report == null) {
                     toast(t.importInvalid)
+                    return
+                }
+                if (report.oversizeTotal > 0) {
+                    // Hard ceiling: the whole file is refused with the
+                    // exact over-limit count, before any snapshot, so
+                    // current data and the file both stay safe. A partial
+                    // import would strand records inside the file.
+                    dialogBuilder()
+                        .setTitle(t.importTitle)
+                        .setMessage(
+                            t.importTooMany + " " + report.oversizeTotal +
+                                "\n" + t.totalAccounts + ": " +
+                                report.data.accounts.size +
+                                "  ·  " + t.commands + ": " +
+                                report.data.commands.size
+                        )
+                        .setPositiveButton("OK", null)
+                        .show()
                     return
                 }
                 val parsed = report.data
@@ -2449,6 +2791,15 @@ class MainActivity : Activity() {
                     details.append("\n").append(t.importDuplicateNames).append(" ")
                         .append(report.duplicateNames)
                 }
+                // Above the new-record limit but inside the hard ceiling
+                // the import is allowed; warn plainly that new records
+                // wait until the count or size comes down.
+                val importBytes = text?.toByteArray(Charsets.UTF_8)?.size ?: 0
+                if (report.overUiLimit ||
+                    Logic.backupTooLargeForNew(importBytes)
+                ) {
+                    details.append("\n\n").append(t.importOverLimit)
+                }
                 dialogBuilder()
                     .setTitle(t.importTitle)
                     .setMessage(details.toString())
@@ -2458,7 +2809,10 @@ class MainActivity : Activity() {
                         val snapshotOk = prefs().edit()
                             .putString(
                                 "data_before_import",
-                                Store.toJson(data, System.currentTimeMillis())
+                                Store.toJson(
+                                    data, System.currentTimeMillis(),
+                                    pretty = false
+                                )
                             )
                             .putLong("data_before_import_at", System.currentTimeMillis())
                             .commit()

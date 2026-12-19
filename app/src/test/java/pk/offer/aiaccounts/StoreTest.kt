@@ -208,4 +208,135 @@ class StoreTest {
         // A normal backup still imports after undo copies exist.
         assertEquals(2, Store.fromJson(Store.toJson(data, 9999L))!!.accounts.size)
     }
+
+    // ---------- v1.11 data limits + compact storage ----------
+
+    @Test
+    fun oversizeCountedExactlyButDataReturnedInFull() {
+        // Beyond the hard ceiling the count is exact, yet the parsed
+        // data still comes back whole: load/undo never lose records,
+        // only the import flow refuses the file.
+        val json = "{\"app\":\"ai-accounts-control\",\"schema\":1," +
+            "\"accounts\":[{\"id\":\"a1\",\"name\":\"" + "n".repeat(501) +
+            "\",\"service\":\"Claude\"}]," +
+            "\"commands\":[{\"id\":\"" + "c".repeat(257) +
+            "\",\"accountId\":\"a1\",\"text\":\"" + "t".repeat(20001) +
+            "\"}]," +
+            "\"activity\":[{\"id\":\"x1\",\"urdu\":\"" + "u".repeat(1001) +
+            "\",\"english\":\"a\",\"at\":1}]}"
+        val report = Store.parseReport(json)!!
+        // name + command id + command text + activity text.
+        assertEquals(4, report.oversizeFields)
+        assertEquals(4, report.oversizeTotal)
+        assertEquals(1, report.data.accounts.size)
+        assertEquals(501, report.data.accounts[0].name.length)
+        assertEquals(1, report.data.commands.size)
+        assertEquals(20001, report.data.commands[0].text.length)
+        assertEquals(1, report.data.activity.size)
+        assertTrue(Store.fromJson(json) != null)
+        // Record-count ceiling counted the same way, data still whole.
+        val many = StringBuilder(
+            "{\"app\":\"ai-accounts-control\",\"schema\":1,\"accounts\":["
+        )
+        for (i in 1..5001) {
+            if (i > 1) many.append(",")
+            many.append("{\"id\":\"a").append(i)
+                .append("\",\"name\":\"Claude ").append(i).append("\"}")
+        }
+        many.append("],\"commands\":[]}")
+        val bigReport = Store.parseReport(many.toString())!!
+        assertEquals(1, bigReport.oversizeAccounts)
+        assertEquals(5001, bigReport.data.accounts.size)
+    }
+
+    @Test
+    fun overUiLimitInsideHardCeilingRoundTrips() {
+        // 1001 accounts and a 200-char name: above the new-record limit,
+        // inside the hard ceiling, so import is allowed with a warning
+        // and nothing is cut.
+        val data = AppData()
+        for (i in 1..1001) {
+            data.accounts.add(
+                Account(
+                    "a$i", if (i == 1) "n".repeat(200) else "Claude $i",
+                    "Claude", "https://claude.ai", true,
+                    AccountState.CLOSED, "", false, 1000L
+                )
+            )
+        }
+        val report = Store.parseReport(
+            Store.toJson(data, 9999L, pretty = false)
+        )!!
+        assertEquals(0, report.oversizeTotal)
+        assertTrue(report.overUiLimit)
+        assertEquals(1001, report.data.accounts.size)
+        assertEquals(200, report.data.accounts[0].name.length)
+        // A normal backup is not over the limit.
+        assertFalse(Store.parseReport(Store.toJson(sample(), 1L))!!.overUiLimit)
+    }
+
+    @Test
+    fun compactJsonRoundTripsAndIsSmaller() {
+        val pretty = Store.toJson(sample(), 9999L)
+        val compact = Store.toJson(sample(), 9999L, pretty = false)
+        assertTrue(compact.length < pretty.length)
+        val restored = Store.fromJson(compact)!!
+        assertEquals(2, restored.accounts.size)
+        assertEquals("کریڈٹ آدھا رہ گیا", restored.accounts[0].creditNote)
+        assertEquals(2, restored.commands.size)
+        assertEquals(1, restored.activity.size)
+        // Same schema either way; pretty stays the readable backup.
+        assertTrue(pretty.contains("\n"))
+        assertFalse(compact.contains("\n"))
+    }
+
+    @Test
+    fun absurdTimestampsAreCoercedIntoRange() {
+        val json = """
+            {"app":"ai-accounts-control","schema":1,"exportedAt":-5,
+             "accounts":[{"id":"a1","name":"A","createdAt":99999999999999,
+               "creditResetAt":-1,"lastOpenedAt":99999999999999,
+               "stateSince":-9}],
+             "commands":[{"id":"c1","accountId":"a1","text":"x",
+               "createdAt":-100,"updatedAt":99999999999999}],
+             "activity":[{"id":"x1","urdu":"ا","english":"a",
+               "at":99999999999999}]}
+        """.trimIndent()
+        val report = Store.parseReport(json)!!
+        assertEquals(0L, report.exportedAt)
+        assertEquals(Logic.MAX_TIMESTAMP_MS, report.data.accounts[0].createdAt)
+        assertEquals(0L, report.data.accounts[0].creditResetAt)
+        assertEquals(
+            Logic.MAX_TIMESTAMP_MS, report.data.accounts[0].lastOpenedAt
+        )
+        assertEquals(0L, report.data.accounts[0].stateSince)
+        assertEquals(0L, report.data.commands[0].createdAt)
+        assertEquals(Logic.MAX_TIMESTAMP_MS, report.data.commands[0].updatedAt)
+        assertEquals(Logic.MAX_TIMESTAMP_MS, report.data.activity[0].at)
+        assertEquals(
+            Logic.MAX_TIMESTAMP_MS, Logic.coerceTimestamp(Long.MAX_VALUE)
+        )
+        assertEquals(0L, Logic.coerceTimestamp(-1L))
+    }
+
+    @Test
+    fun activity201Keeps200AndCountsOneDropped() {
+        val json = StringBuilder(
+            "{\"app\":\"ai-accounts-control\",\"schema\":1," +
+                "\"accounts\":[],\"commands\":[],\"activity\":["
+        )
+        for (i in 0..200) {
+            if (i > 0) json.append(",")
+            json.append("{\"id\":\"x").append(i)
+                .append("\",\"urdu\":\"u").append(i)
+                .append("\",\"english\":\"e").append(i)
+                .append("\",\"at\":").append(i).append("}")
+        }
+        json.append("]}")
+        val report = Store.parseReport(json.toString())!!
+        assertEquals(200, report.data.activity.size)
+        assertEquals(1, report.droppedActivity)
+        assertEquals("e0", report.data.activity.first().english)
+        assertEquals("e199", report.data.activity.last().english)
+    }
 }

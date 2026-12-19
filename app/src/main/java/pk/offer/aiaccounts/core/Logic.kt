@@ -8,6 +8,137 @@ object Logic {
 
     const val MAX_ACTIVITY = 200
 
+    // ---------- data limits (v1.11) ----------
+    // Two tiers. The UI tier stops NEW records long before daily use is
+    // affected; the import hard ceiling is far above it. Existing data is
+    // never deleted or refused by either tier (grandfather rule): a value
+    // that is already longer than the UI limit may be saved unchanged or
+    // shortened, never lengthened, and load/undo paths never reject the
+    // app's own data.
+
+    /** New accounts stop here; existing accounts always stay. */
+    const val MAX_ACCOUNTS = 1000
+
+    /** New commands stop here; existing commands always stay. */
+    const val MAX_COMMANDS = 10000
+
+    const val MAX_NAME_CHARS = 120
+    const val MAX_SERVICE_CHARS = 80
+    const val MAX_LINK_CHARS = 2048
+    const val MAX_CREDIT_NOTE_CHARS = 500
+    const val MAX_COMMAND_CHARS = 8000
+
+    /** One bulk-task line; longer lines are kept and shown again. */
+    const val MAX_BULK_TASK_CHARS = 1000
+
+    /**
+     * New records stop when the backup file would pass this size, so the
+     * app's own backup always fits back through the 5 MB import cap.
+     * Editing, deleting and opening always keep working.
+     */
+    const val MAX_BACKUP_BYTES_FOR_NEW = 4_718_592 // 4.5 MB
+
+    /** Import hard ceiling: above it the whole file is refused, counted. */
+    const val MAX_IMPORT_ACCOUNTS = 5000
+    const val MAX_IMPORT_COMMANDS = 30000
+    const val MAX_IMPORT_NAME_CHARS = 500
+    const val MAX_IMPORT_SERVICE_CHARS = 300
+    const val MAX_IMPORT_LINK_CHARS = 4096
+    const val MAX_IMPORT_CREDIT_NOTE_CHARS = 2000
+    const val MAX_IMPORT_COMMAND_CHARS = 20000
+    const val MAX_IMPORT_ACTIVITY_CHARS = 1000
+    const val MAX_IMPORT_ID_CHARS = 256
+
+    /** Cards built at once on dashboard, commands and activity. */
+    const val PAGE_SIZE = 50
+
+    /** Timestamps are kept inside 1970..2100 so time math cannot overflow. */
+    const val MAX_TIMESTAMP_MS = 4_102_444_800_000L
+
+    fun coerceTimestamp(millis: Long): Long = millis.coerceIn(0L, MAX_TIMESTAMP_MS)
+
+    /** Fields with a UI length limit, checked at save time. */
+    enum class FieldKind { NAME, SERVICE, LINK, CREDIT_NOTE, COMMAND_TEXT }
+
+    fun fieldLimit(kind: FieldKind): Int = when (kind) {
+        FieldKind.NAME -> MAX_NAME_CHARS
+        FieldKind.SERVICE -> MAX_SERVICE_CHARS
+        FieldKind.LINK -> MAX_LINK_CHARS
+        FieldKind.CREDIT_NOTE -> MAX_CREDIT_NOTE_CHARS
+        FieldKind.COMMAND_TEXT -> MAX_COMMAND_CHARS
+    }
+
+    /**
+     * True when [newValue] is longer than the UI limit for [kind] and may
+     * not be saved. Grandfather rule: when the stored [oldValue] is
+     * already longer than the limit, saving it unchanged or shortened is
+     * allowed — only making it longer than it already is is refused.
+     * Nothing is ever silently cut.
+     */
+    fun fieldTooLong(kind: FieldKind, newValue: String, oldValue: String?): Boolean {
+        if (newValue.length <= fieldLimit(kind)) return false
+        return oldValue == null || newValue.length > oldValue.length
+    }
+
+    /** How many more accounts may be added before the UI limit. */
+    fun remainingAccounts(current: Int): Int =
+        (MAX_ACCOUNTS - current).coerceAtLeast(0)
+
+    /** How many more commands may be added before the UI limit. */
+    fun remainingCommands(current: Int): Int =
+        (MAX_COMMANDS - current).coerceAtLeast(0)
+
+    /** True when the backup is too large for NEW records (edit/delete/open stay). */
+    fun backupTooLargeForNew(backupBytes: Int): Boolean =
+        backupBytes > MAX_BACKUP_BYTES_FOR_NEW
+
+    /** Short size for Settings, e.g. "812 KB" or "1.2 MB". */
+    fun formatDataSize(bytes: Int): String = when {
+        bytes < 1024 -> "$bytes B"
+        bytes < 1024 * 1024 -> "${(bytes + 1023) / 1024} KB"
+        else -> String.format(
+            java.util.Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0)
+        )
+    }
+
+    /** One compiled whitespace pattern for name/search keys. */
+    private val WHITESPACE = Regex("\\s+")
+
+    /** Duplicate-check key: trimmed, single spaces, any letter case. */
+    fun nameKey(name: String): String =
+        name.trim().replace(WHITESPACE, " ").lowercase()
+
+    /** Search query normalised once per render, not once per record. */
+    fun normalizedQuery(query: String): String = query.trim().lowercase()
+
+    /** Account search against an already-normalised [queryKey]. */
+    fun accountMatchesSearch(account: Account, queryKey: String): Boolean =
+        queryKey.isEmpty() ||
+            account.name.lowercase().contains(queryKey) ||
+            account.service.lowercase().contains(queryKey)
+
+    /** Accounts by id, first one wins when an id repeats in old data. */
+    fun accountsById(data: AppData): Map<String, Account> {
+        val byId = LinkedHashMap<String, Account>()
+        for (account in data.accounts) {
+            if (!byId.containsKey(account.id)) byId[account.id] = account
+        }
+        return byId
+    }
+
+    /** How much of a list is shown, with the exact total beside it. */
+    data class PageWindow(val shown: Int, val total: Int) {
+        val hasMore: Boolean get() = shown < total
+    }
+
+    /** [requestedShown] clamped into the list, so nothing looks hidden. */
+    fun pageWindow(total: Int, requestedShown: Int): PageWindow =
+        PageWindow(requestedShown.coerceIn(0, total.coerceAtLeast(0)), total.coerceAtLeast(0))
+
+    /** Shown count after one "show more" tap. */
+    fun nextPageShown(currentShown: Int, total: Int): Int =
+        minOf(total.coerceAtLeast(0), currentShown.coerceAtLeast(0) + PAGE_SIZE)
+
     fun newId(): String = UUID.randomUUID().toString()
 
     // ---------- dates ----------
@@ -22,12 +153,17 @@ object Logic {
         return cal.timeInMillis
     }
 
+    /** Start of the day after [dayStart] (calendar day, DST-safe). */
+    private fun startOfNextDay(dayStart: Long): Long {
+        val cal = Calendar.getInstance()
+        cal.timeInMillis = dayStart
+        cal.add(Calendar.DAY_OF_YEAR, 1)
+        return cal.timeInMillis
+    }
+
     fun isToday(millis: Long, now: Long): Boolean {
         val start = startOfDay(now)
-        val cal = Calendar.getInstance()
-        cal.timeInMillis = start
-        cal.add(Calendar.DAY_OF_YEAR, 1)
-        return millis >= start && millis < cal.timeInMillis
+        return millis >= start && millis < startOfNextDay(start)
     }
 
     // ---------- dashboard numbers ----------
@@ -43,34 +179,150 @@ object Logic {
         val doneToday: Int
     )
 
-    fun stats(data: AppData, now: Long): Stats = Stats(
-        totalAccounts = data.accounts.size,
-        onAccounts = data.accounts.count { it.isOn },
-        openAccounts = data.accounts.count { it.isOn && it.state == AccountState.OPEN },
-        permissionWaiting = data.accounts.count { it.isOn && it.state == AccountState.PERMISSION },
-        creditLowAccounts = data.accounts.count { isCreditLow(it, now) },
-        todayCommands = data.commands.count { isToday(it.createdAt, now) },
-        activeCommands = data.commands.count { it.status != CommandStatus.DONE },
-        doneToday = data.commands.count {
-            it.status == CommandStatus.DONE && isToday(it.updatedAt, now)
+    /**
+     * Dashboard numbers in one pass over accounts and one over commands,
+     * with the day boundary worked out once. Commands pointing at a
+     * missing account are not counted.
+     */
+    fun stats(data: AppData, now: Long): Stats {
+        var on = 0
+        var open = 0
+        var permission = 0
+        var creditLow = 0
+        val knownIds = HashSet<String>()
+        for (account in data.accounts) {
+            knownIds.add(account.id)
+            if (account.isOn) {
+                on++
+                when (account.state) {
+                    AccountState.OPEN -> open++
+                    AccountState.PERMISSION -> permission++
+                    AccountState.CLOSED -> {}
+                }
+            }
+            if (isCreditLow(account, now)) creditLow++
         }
+        val dayStart = startOfDay(now)
+        val dayEnd = startOfNextDay(dayStart)
+        var today = 0
+        var active = 0
+        var doneToday = 0
+        for (command in data.commands) {
+            if (command.accountId !in knownIds) continue
+            if (command.createdAt >= dayStart && command.createdAt < dayEnd) today++
+            if (command.status != CommandStatus.DONE) {
+                active++
+            } else if (command.updatedAt >= dayStart && command.updatedAt < dayEnd) {
+                doneToday++
+            }
+        }
+        return Stats(
+            totalAccounts = data.accounts.size,
+            onAccounts = on,
+            openAccounts = open,
+            permissionWaiting = permission,
+            creditLowAccounts = creditLow,
+            todayCommands = today,
+            activeCommands = active,
+            doneToday = doneToday
+        )
+    }
+
+    /** Per-account command numbers, counted in a single pass. */
+    data class AccountCounts(
+        val today: Int,
+        val total: Int,
+        val active: Int,
+        val lastAt: Long?
     )
+
+    private class CountsBuilder {
+        var today = 0
+        var total = 0
+        var active = 0
+        var lastAt: Long? = null
+    }
+
+    /**
+     * Counts for every account from ONE pass over the commands, so a
+     * dashboard render is accounts + commands, never accounts x commands.
+     * Orphan commands (missing account) are counted nowhere. The map is
+     * built fresh per render and never cached across a change, so a
+     * number on screen can never be stale.
+     */
+    fun accountCounts(data: AppData, now: Long): Map<String, AccountCounts> {
+        val builders = LinkedHashMap<String, CountsBuilder>()
+        for (account in data.accounts) {
+            if (!builders.containsKey(account.id)) {
+                builders[account.id] = CountsBuilder()
+            }
+        }
+        val dayStart = startOfDay(now)
+        val dayEnd = startOfNextDay(dayStart)
+        for (command in data.commands) {
+            val builder = builders[command.accountId] ?: continue
+            builder.total++
+            if (command.createdAt >= dayStart && command.createdAt < dayEnd) {
+                builder.today++
+            }
+            if (command.status != CommandStatus.DONE) builder.active++
+            val at = maxOf(command.createdAt, command.updatedAt)
+            if (builder.lastAt == null || at > builder.lastAt!!) builder.lastAt = at
+        }
+        val counts = LinkedHashMap<String, AccountCounts>()
+        for ((id, builder) in builders) {
+            counts[id] = AccountCounts(
+                builder.today, builder.total, builder.active, builder.lastAt
+            )
+        }
+        return counts
+    }
 
     fun commandsFor(data: AppData, accountId: String): List<CommandItem> =
         data.commands.filter { it.accountId == accountId }
 
-    fun todayCountFor(data: AppData, accountId: String, now: Long): Int =
-        commandsFor(data, accountId).count { isToday(it.createdAt, now) }
+    // Single-account helpers kept for compatibility; each is one plain
+    // loop with no filtered copy of the commands list.
+    fun todayCountFor(data: AppData, accountId: String, now: Long): Int {
+        val dayStart = startOfDay(now)
+        val dayEnd = startOfNextDay(dayStart)
+        var count = 0
+        for (command in data.commands) {
+            if (command.accountId == accountId &&
+                command.createdAt >= dayStart && command.createdAt < dayEnd
+            ) count++
+        }
+        return count
+    }
 
-    fun totalCountFor(data: AppData, accountId: String): Int =
-        commandsFor(data, accountId).size
+    fun totalCountFor(data: AppData, accountId: String): Int {
+        var count = 0
+        for (command in data.commands) {
+            if (command.accountId == accountId) count++
+        }
+        return count
+    }
 
-    fun activeCountFor(data: AppData, accountId: String): Int =
-        commandsFor(data, accountId).count { it.status != CommandStatus.DONE }
+    fun activeCountFor(data: AppData, accountId: String): Int {
+        var count = 0
+        for (command in data.commands) {
+            if (command.accountId == accountId &&
+                command.status != CommandStatus.DONE
+            ) count++
+        }
+        return count
+    }
 
     /** Last activity on an account: newest of command created/updated times. */
-    fun lastCommandAt(data: AppData, accountId: String): Long? =
-        commandsFor(data, accountId).maxOfOrNull { maxOf(it.createdAt, it.updatedAt) }
+    fun lastCommandAt(data: AppData, accountId: String): Long? {
+        var last: Long? = null
+        for (command in data.commands) {
+            if (command.accountId != accountId) continue
+            val at = maxOf(command.createdAt, command.updatedAt)
+            if (last == null || at > last) last = at
+        }
+        return last
+    }
 
     /**
      * Sort key so "Claude 2" comes before "Claude 10": the trailing number
@@ -92,17 +344,20 @@ object Logic {
      * Returns null when no account qualifies — the app says so plainly.
      */
     fun suggestBest(data: AppData, now: Long): Account? {
+        val counts = accountCounts(data, now)
+        // Candidates and their sort keys are worked out once; the old
+        // comparator rescanned every command on every comparison.
         val candidates = data.accounts.filter {
             it.isOn && it.state == AccountState.OPEN && !isCreditLow(it, now) &&
                 openUrlFor(it) != null
-        }
+        }.map { it to naturalNameKey(it.name) }
         if (candidates.isEmpty()) return null
-        return candidates.sortedWith(
-            compareBy<Account> { activeCountFor(data, it.id) }
-                .thenBy { todayCountFor(data, it.id, now) }
-                .thenBy { lastCommandAt(data, it.id) ?: 0L }
-                .thenBy { naturalNameKey(it.name) }
-        ).first()
+        return candidates.minWith(
+            compareBy<Pair<Account, String>> { counts[it.first.id]?.active ?: 0 }
+                .thenBy { counts[it.first.id]?.today ?: 0 }
+                .thenBy { counts[it.first.id]?.lastAt ?: 0L }
+                .thenBy { it.second }
+        ).first
     }
 
     // ---------- credit reset time (manual, babar's own estimate) ----------
@@ -122,12 +377,7 @@ object Logic {
     }
 
     /** Tonight at midnight (start of tomorrow). */
-    fun tonightResetAt(now: Long): Long {
-        val cal = Calendar.getInstance()
-        cal.timeInMillis = startOfDay(now)
-        cal.add(Calendar.DAY_OF_YEAR, 1)
-        return cal.timeInMillis
-    }
+    fun tonightResetAt(now: Long): Long = startOfNextDay(startOfDay(now))
 
     /** Tomorrow morning 9 o'clock. */
     fun tomorrowMorningResetAt(now: Long): Long {
@@ -171,14 +421,12 @@ object Logic {
     ): List<String> {
         val base = service.trim()
         if (base.isEmpty() || count !in 1..MAX_BULK_ACCOUNTS) return emptyList()
-        val taken = existingNames.map {
-            it.trim().replace(Regex("\\s+"), " ").lowercase()
-        }.toMutableSet()
+        val taken = existingNames.map { nameKey(it) }.toMutableSet()
         val names = mutableListOf<String>()
         var number = 1
         while (names.size < count) {
             val candidate = "$base $number"
-            if (taken.add(candidate.lowercase())) names.add(candidate)
+            if (taken.add(nameKey(candidate))) names.add(candidate)
             number++
         }
         return names
@@ -191,11 +439,18 @@ object Logic {
     /** One task per line; blank lines are dropped, at most [MAX_BULK_TASKS]. */
     fun parseTaskLines(raw: String): List<String> = parseTaskLinesResult(raw).tasks
 
-    /** Parsed tasks plus how many written lines were left out by the cap. */
+    /**
+     * Parsed tasks plus exactly which written lines were left out: those
+     * beyond the count cap ([droppedLines]) and, counted separately,
+     * lines longer than [MAX_BULK_TASK_CHARS] ([tooLongLines]). Nothing
+     * is silently cut; the app shows every left-out line again.
+     */
     data class TaskLinesResult(
         val tasks: List<String>,
         val droppedCount: Int,
-        val droppedLines: List<String> = emptyList()
+        val droppedLines: List<String> = emptyList(),
+        val tooLongCount: Int = 0,
+        val tooLongLines: List<String> = emptyList()
     )
 
     /**
@@ -205,10 +460,14 @@ object Logic {
      */
     fun parseTaskLinesResult(raw: String): TaskLinesResult {
         val lines = raw.lines().map { it.trim() }.filter { it.isNotEmpty() }
+        val tooLong = lines.filter { it.length > MAX_BULK_TASK_CHARS }
+        val usable = lines.filter { it.length <= MAX_BULK_TASK_CHARS }
         return TaskLinesResult(
-            tasks = lines.take(MAX_BULK_TASKS),
-            droppedCount = (lines.size - MAX_BULK_TASKS).coerceAtLeast(0),
-            droppedLines = lines.drop(MAX_BULK_TASKS)
+            tasks = usable.take(MAX_BULK_TASKS),
+            droppedCount = (usable.size - MAX_BULK_TASKS).coerceAtLeast(0),
+            droppedLines = usable.drop(MAX_BULK_TASKS),
+            tooLongCount = tooLong.size,
+            tooLongLines = tooLong
         )
     }
 
@@ -226,22 +485,29 @@ object Logic {
         service: String?,
         now: Long
     ): List<Pair<String, Account?>> {
+        // Candidates, sort keys and counts are worked out once for the
+        // whole round; only the extra load changes from task to task, so
+        // spreading and tie-breaking stay exactly as before.
+        val counts = accountCounts(data, now)
+        val wantedService = service?.trim()
+        val candidates = data.accounts.filter { account ->
+            account.isOn && account.state == AccountState.OPEN &&
+                !isCreditLow(account, now) && openUrlFor(account) != null &&
+                (wantedService.isNullOrBlank() ||
+                    account.service.equals(wantedService, ignoreCase = true))
+        }.map { it to naturalNameKey(it.name) }
         val extraLoad = mutableMapOf<String, Int>()
         return tasks.map { task ->
-            val candidates = data.accounts.filter { account ->
-                account.isOn && account.state == AccountState.OPEN &&
-                    !isCreditLow(account, now) && openUrlFor(account) != null &&
-                    (service.isNullOrBlank() ||
-                        account.service.equals(service.trim(), ignoreCase = true))
-            }
-            val chosen = candidates.sortedWith(
-                compareBy<Account> {
-                    activeCountFor(data, it.id) + (extraLoad[it.id] ?: 0)
+            val chosen = candidates.minWithOrNull(
+                compareBy<Pair<Account, String>> {
+                    (counts[it.first.id]?.active ?: 0) + (extraLoad[it.first.id] ?: 0)
                 }
-                    .thenBy { todayCountFor(data, it.id, now) + (extraLoad[it.id] ?: 0) }
-                    .thenBy { lastCommandAt(data, it.id) ?: 0L }
-                    .thenBy { naturalNameKey(it.name) }
-            ).firstOrNull()
+                    .thenBy {
+                        (counts[it.first.id]?.today ?: 0) + (extraLoad[it.first.id] ?: 0)
+                    }
+                    .thenBy { counts[it.first.id]?.lastAt ?: 0L }
+                    .thenBy { it.second }
+            )?.first
             if (chosen != null) {
                 extraLoad[chosen.id] = (extraLoad[chosen.id] ?: 0) + 1
             }
@@ -369,7 +635,21 @@ object Logic {
      * Warnings for the command dialog. Information only — babar may still
      * save on purpose (for example queue work for a closed account).
      */
-    fun accountWarnings(data: AppData, account: Account, now: Long): List<AccountWarning> {
+    fun accountWarnings(data: AppData, account: Account, now: Long): List<AccountWarning> =
+        accountWarnings(account, now, activeCountFor(data, account.id))
+
+    /**
+     * Same warnings from a counts map built once for the whole dialog,
+     * so changing the account picker never rescans the commands.
+     */
+    fun accountWarnings(
+        account: Account, now: Long, counts: Map<String, AccountCounts>
+    ): List<AccountWarning> =
+        accountWarnings(account, now, counts[account.id]?.active ?: 0)
+
+    private fun accountWarnings(
+        account: Account, now: Long, activeCount: Int
+    ): List<AccountWarning> {
         val warnings = mutableListOf<AccountWarning>()
         if (openUrlFor(account) == null) warnings.add(AccountWarning.NO_LINK)
         if (!account.isOn) warnings.add(AccountWarning.OFF)
@@ -379,7 +659,7 @@ object Logic {
             AccountState.OPEN -> {}
         }
         if (isCreditLow(account, now)) warnings.add(AccountWarning.CREDIT_LOW)
-        if (activeCountFor(data, account.id) >= 3) warnings.add(AccountWarning.BUSY)
+        if (activeCount >= 3) warnings.add(AccountWarning.BUSY)
         return warnings
     }
 
@@ -394,12 +674,20 @@ object Logic {
     }
 
     /** Command search: matches the task text or the account name, any case. */
-    fun commandMatches(command: CommandItem, account: Account?, query: String): Boolean {
-        val q = query.trim().lowercase()
-        if (q.isEmpty()) return true
-        return command.text.lowercase().contains(q) ||
-            (account?.name?.lowercase()?.contains(q) == true) ||
-            (account?.service?.lowercase()?.contains(q) == true)
+    fun commandMatches(command: CommandItem, account: Account?, query: String): Boolean =
+        commandMatchesNormalized(command, account, normalizedQuery(query))
+
+    /**
+     * Command search against a query normalised once per render, so each
+     * keystroke does not redo the same trimming and lowercasing.
+     */
+    fun commandMatchesNormalized(
+        command: CommandItem, account: Account?, queryKey: String
+    ): Boolean {
+        if (queryKey.isEmpty()) return true
+        return command.text.lowercase().contains(queryKey) ||
+            (account?.name?.lowercase()?.contains(queryKey) == true) ||
+            (account?.service?.lowercase()?.contains(queryKey) == true)
     }
 
     // ---------- undo delete + backup reminder (v1.8) ----------
@@ -430,10 +718,8 @@ object Logic {
             // never add a second copy of the same account.
             return data.accountById(account.id)
         }
-        val takenNames = data.accounts.map {
-            it.name.trim().replace(Regex("\\s+"), " ").lowercase()
-        }
-        val ownKey = account.name.trim().replace(Regex("\\s+"), " ").lowercase()
+        val takenNames = data.accounts.map { nameKey(it.name) }
+        val ownKey = nameKey(account.name)
         if (ownKey in takenNames) {
             val base = account.name.trim().replace(Regex("\\s*\\d+$"), "")
                 .ifBlank { account.name.trim() }
