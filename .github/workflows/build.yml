@@ -30,22 +30,46 @@ jobs:
       - name: Unit tests
         run: |
           chmod +x gradlew
-          ./gradlew testDebugUnitTest --stacktrace
+          set -o pipefail
+          ./gradlew testDebugUnitTest --stacktrace 2>&1 | tee /tmp/gradle-test.log
 
+      # Always surface the exact test counts (and any failure cause) as
+      # annotations, so the result is readable through the API even when
+      # the raw job log is not.
       - name: Test report summary
         if: always()
         run: |
           python3 - <<'PY'
-          import glob, xml.etree.ElementTree as ET
+          import glob, os, xml.etree.ElementTree as ET
+
+          def esc(text):
+              return (text.replace("%", "%25").replace("\r", "%0D")
+                          .replace("\n", "%0A"))
+
           total = failures = errors = skipped = 0
-          for path in glob.glob("app/build/test-results/testDebugUnitTest/*.xml"):
+          paths = glob.glob("app/build/test-results/testDebugUnitTest/*.xml")
+          for path in paths:
               root = ET.parse(path).getroot()
               total += int(root.get("tests", 0))
               failures += int(root.get("failures", 0))
               errors += int(root.get("errors", 0))
               skipped += int(root.get("skipped", 0))
+              for case in root.iter("testcase"):
+                  for tag in ("failure", "error"):
+                      node = case.find(tag)
+                      if node is not None:
+                          msg = (node.get("message") or node.text or "")[:1500]
+                          name = f"{case.get('classname')}.{case.get('name')}"
+                          print(f"::error title=Test failed::{esc(name + ' :: ' + msg)}")
           passed = total - failures - errors - skipped
-          print(f"TESTS total={total} passed={passed} failed={failures + errors} skipped={skipped}")
+          line = (f"TESTS total={total} passed={passed} "
+                  f"failed={failures + errors} skipped={skipped}")
+          print(line)
+          print(f"::notice title=Test summary::{line}")
+          if not paths and os.path.exists("/tmp/gradle-test.log"):
+              tail = open("/tmp/gradle-test.log", encoding="utf-8",
+                          errors="replace").read().splitlines()[-40:]
+              print("::error title=Gradle log tail::" + esc("\n".join(tail)[:3500]))
           PY
 
       - name: Build signed release APK
