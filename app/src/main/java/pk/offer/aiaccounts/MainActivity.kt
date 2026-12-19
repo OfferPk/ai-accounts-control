@@ -6,6 +6,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Typeface
@@ -66,11 +67,17 @@ class MainActivity : Activity() {
 
     private var data = AppData()
     private var urdu = true
-    private var dark = true
+    /** "system" follows the phone theme; "dark"/"light" is babar's own pick. */
+    private var themeChoice = "system"
+    private val systemNight: Boolean
+        get() = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+            Configuration.UI_MODE_NIGHT_YES
+    private val dark: Boolean get() = Logic.isDark(themeChoice, systemNight)
     private var tab = Tab.DASHBOARD
     private var filter = Filter.ALL
     private var commandFilter: CommandStatus? = null
     private var search = ""
+    private var commandSearch = ""
 
     private lateinit var root: LinearLayout
     private lateinit var content: LinearLayout
@@ -105,6 +112,7 @@ class MainActivity : Activity() {
             search = savedInstanceState.getString("search", "") ?: ""
             val cf = savedInstanceState.getInt("commandFilter", -1)
             commandFilter = if (cf < 0) null else CommandStatus.values().getOrNull(cf)
+            commandSearch = savedInstanceState.getString("commandSearch", "") ?: ""
         }
         root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         setContentView(root)
@@ -117,12 +125,19 @@ class MainActivity : Activity() {
         if (::root.isInitialized) render()
     }
 
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        // Phone theme changed: when following the phone, repaint at once.
+        if (::root.isInitialized) render()
+    }
+
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putInt("tab", tab.ordinal)
         outState.putInt("filter", filter.ordinal)
         outState.putString("search", search)
         outState.putInt("commandFilter", commandFilter?.ordinal ?: -1)
+        outState.putString("commandSearch", commandSearch)
     }
 
     // ---------- storage ----------
@@ -132,9 +147,11 @@ class MainActivity : Activity() {
     private fun loadPrefs() {
         val p = prefs()
         urdu = p.getString("lang", "ur") != "en"
-        dark = if (p.contains("dark")) p.getBoolean("dark", true)
-        else (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
-            Configuration.UI_MODE_NIGHT_YES
+        themeChoice = p.getString("theme", null)
+            // Older versions stored only dark/light: keep that pick.
+            ?: if (p.contains("dark")) {
+                if (p.getBoolean("dark", true)) "dark" else "light"
+            } else "system"
         val json = p.getString("data", null)
         data = if (json.isNullOrBlank()) {
             AppData()
@@ -161,6 +178,7 @@ class MainActivity : Activity() {
             prefs().edit()
                 .putString("data", Store.toJson(data, System.currentTimeMillis()))
                 .putString("lang", if (urdu) "ur" else "en")
+                .putString("theme", themeChoice)
                 .putBoolean("dark", dark)
                 .commit()
         } catch (e: Exception) {
@@ -313,7 +331,7 @@ class MainActivity : Activity() {
         return if (Logic.isToday(millis, now)) {
             t.today + " " + SimpleDateFormat("hh:mm a", Locale.US).format(Date(millis))
         } else {
-            SimpleDateFormat("dd MMM, hh:mm a", Locale.US).format(Date(millis))
+            SimpleDateFormat("dd MMM yyyy, hh:mm a", Locale.US).format(Date(millis))
         }
     }
 
@@ -326,6 +344,22 @@ class MainActivity : Activity() {
         root.layoutDirection = if (urdu) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
         window.statusBarColor = pal.bg
         window.navigationBarColor = pal.bg
+        // Light theme needs dark status/nav icons, else they vanish.
+        if (Build.VERSION.SDK_INT >= 30) {
+            val appearance = if (dark) 0 else
+                android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
+                    android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+            window.insetsController?.setSystemBarsAppearance(
+                appearance,
+                android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
+                    android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+            )
+        } else {
+            @Suppress("DEPRECATION")
+            window.decorView.systemUiVisibility = if (dark) 0 else
+                View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or
+                    View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+        }
 
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -350,7 +384,7 @@ class MainActivity : Activity() {
             layoutParams = LinearLayout.LayoutParams(dp(6), 1)
         })
         header.addView(button(if (dark) t.light else t.dark) {
-            dark = !dark; save(); render()
+            themeChoice = if (dark) "light" else "dark"; save(); render()
         }.apply {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
@@ -640,6 +674,10 @@ class MainActivity : Activity() {
             text = if (account.isOn) t.on else t.off
             textSize = 13f
             setTextColor(if (account.isOn) pal.green else pal.muted)
+            thumbTintList = ColorStateList.valueOf(
+                if (account.isOn) pal.accent else pal.muted
+            )
+            trackTintList = ColorStateList.valueOf(pal.chipBg)
         }
         toggle.setOnCheckedChangeListener { _, checked ->
             account.isOn = checked
@@ -681,6 +719,22 @@ class MainActivity : Activity() {
                 13.5f, pal.muted
             )
         )
+        if (account.lastOpenedAt > 0L) {
+            card.addView(
+                text(
+                    t.lastOpened + ": " + formatTime(account.lastOpenedAt),
+                    13.5f, pal.muted
+                )
+            )
+        }
+        if (account.stateSince > 0L) {
+            card.addView(
+                text(
+                    t.stateSince + ": " + formatTime(account.stateSince),
+                    13.5f, pal.muted
+                )
+            )
+        }
         if (account.creditNote.isNotBlank()) {
             card.addView(spacer(4))
             card.addView(text(t.creditNoteLabel + ": " + account.creditNote, 13.5f, pal.amber))
@@ -755,6 +809,7 @@ class MainActivity : Activity() {
     private fun doOpen(account: Account, url: String, showToast: Boolean): Boolean {
         return try {
             startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+            account.lastOpenedAt = System.currentTimeMillis()
             act(AllTexts.urdu.actOpened, AllTexts.english.actOpened, account.name)
             save()
             if (showToast) toast(t.openedNote)
@@ -798,6 +853,9 @@ class MainActivity : Activity() {
             .setTitle(account.name + " — " + t.state)
             .setSingleChoiceItems(labels, states.indexOf(account.state)) { dialog, which ->
                 dialog.dismiss()
+                if (account.state != states[which]) {
+                    account.stateSince = System.currentTimeMillis()
+                }
                 account.state = states[which]
                 act(
                     AllTexts.urdu.actStateChanged + " (" +
@@ -862,9 +920,36 @@ class MainActivity : Activity() {
         return Pair(box, field)
     }
 
-    private fun spinnerOf(labels: List<String>, selected: Int): Spinner {
+    private fun spinnerOf(
+        labels: List<String>, selected: Int, wrap: Boolean = false
+    ): Spinner {
         val spinner = Spinner(this)
-        val adapter = ArrayAdapter(this, android.R.layout.simple_spinner_item, labels)
+        val adapter = if (wrap) {
+            // Long labels (name + state + credit) wrap instead of clipping.
+            object : ArrayAdapter<String>(
+                this, android.R.layout.simple_spinner_item, labels
+            ) {
+                override fun getView(
+                    position: Int, convertView: View?, parent: ViewGroup
+                ): View = labelView(position, convertView)
+
+                override fun getDropDownView(
+                    position: Int, convertView: View?, parent: ViewGroup
+                ): View = labelView(position, convertView)
+
+                private fun labelView(position: Int, convertView: View?): View {
+                    val view = (convertView as? TextView) ?: TextView(context)
+                    view.text = getItem(position)
+                    view.textSize = 15f
+                    view.setTextColor(pal.text)
+                    view.setPadding(dp(10), dp(10), dp(10), dp(10))
+                    view.maxLines = 2
+                    return view
+                }
+            }
+        } else {
+            ArrayAdapter(this, android.R.layout.simple_spinner_item, labels)
+        }
         adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
         spinner.adapter = adapter
         if (selected in labels.indices) spinner.setSelection(selected)
@@ -892,7 +977,10 @@ class MainActivity : Activity() {
 
         val (nameBox, nameField) = formField(
             t.accountName, t.accountNameHint,
-            existing?.name ?: if (presetService != null) "$presetService 1" else ""
+            existing?.name ?: Logic.nextAccountName(
+                presetService ?: Services.presets[0].name,
+                data.accounts.map { it.name }
+            )
         )
         form.addView(nameBox)
 
@@ -935,8 +1023,21 @@ class MainActivity : Activity() {
                         if (current.isEmpty() || isPresetUrl) urlField.setText(preset.url)
                         val currentName = nameField.text.toString().trim()
                         val isAutoName = currentName.isBlank() ||
-                            Services.presets.any { currentName == it.name + " 1" }
-                        if (isAutoName) nameField.setText(preset.name + " 1")
+                            Services.presets.any { p ->
+                                currentName.matches(
+                                    Regex("(?i)" + Regex.escape(p.name) + " \\d+")
+                                )
+                            }
+                        if (isAutoName && currentName != existing?.name) {
+                            nameField.setText(
+                                Logic.nextAccountName(
+                                    preset.name,
+                                    data.accounts
+                                        .filter { it.id != existing?.id }
+                                        .map { it.name }
+                                )
+                            )
+                        }
                     }
                 }
 
@@ -952,13 +1053,39 @@ class MainActivity : Activity() {
             text = t.creditLowCheck
             textSize = 14f
             setTextColor(pal.text)
+            buttonTintList = ColorStateList.valueOf(pal.accent)
             isChecked = existing?.let { Logic.isCreditLow(it, System.currentTimeMillis()) } ?: false
         }
         form.addView(creditLowCheck)
+        // Credit return time can be set/changed right here in the form.
+        form.addView(spacer(6))
+        form.addView(text(t.creditBackAt, 14f, pal.text, bold = true))
+        val keepReset = existing != null &&
+            existing.creditResetAt > System.currentTimeMillis()
+        val resetLabels = mutableListOf<String>()
+        if (keepReset) {
+            resetLabels.add(
+                t.creditResetKeep + " (" + formatTime(existing!!.creditResetAt) + ")"
+            )
+        }
+        resetLabels.addAll(
+            listOf(
+                t.creditResetNone, t.creditReset1h, t.creditReset3h,
+                t.creditResetTonight, t.creditResetTomorrow
+            )
+        )
+        val creditResetSpinner = spinnerOf(resetLabels, 0)
+        creditResetSpinner.isEnabled = creditLowCheck.isChecked
+        creditLowCheck.setOnCheckedChangeListener { _, checked ->
+            creditResetSpinner.isEnabled = checked
+        }
+        form.addView(creditResetSpinner)
+        form.addView(spacer(8))
         val onCheck = CheckBox(this).apply {
             text = t.accountOnCheck
             textSize = 14f
             setTextColor(pal.text)
+            buttonTintList = ColorStateList.valueOf(pal.accent)
             isChecked = existing?.isOn ?: true
         }
         form.addView(onCheck)
@@ -1013,17 +1140,33 @@ class MainActivity : Activity() {
             // "claude" typed by hand becomes the preset's own name "Claude".
             val service = Services.presetFor(typedService)?.name ?: typedService
             val state = states[stateSpinner.selectedItemPosition]
+            val nowSave = System.currentTimeMillis()
+            // -1 = keep current future time, 0 = no time, else epoch millis.
+            val resetChoice = creditResetSpinner.selectedItemPosition -
+                (if (keepReset) 1 else 0)
+            val chosenResetAt: Long = when {
+                !creditLowCheck.isChecked -> 0L
+                resetChoice < 0 -> existing?.creditResetAt ?: 0L
+                resetChoice == 1 -> nowSave + 60L * 60 * 1000
+                resetChoice == 2 -> nowSave + 3L * 60 * 60 * 1000
+                resetChoice == 3 -> Logic.tonightResetAt(nowSave)
+                resetChoice == 4 -> Logic.tomorrowMorningResetAt(nowSave)
+                else -> 0L
+            }
             if (existing == null) {
                 val account = Account(
                     id = Logic.newId(), name = name, service = service, url = url,
                     isOn = onCheck.isChecked, state = state,
                     creditNote = creditField.text.toString().trim(),
                     creditLow = creditLowCheck.isChecked,
-                    createdAt = System.currentTimeMillis()
+                    createdAt = nowSave,
+                    creditResetAt = chosenResetAt,
+                    stateSince = nowSave
                 )
                 data.accounts.add(account)
                 act(AllTexts.urdu.actAccountAdded, AllTexts.english.actAccountAdded, name)
             } else {
+                if (existing.state != state) existing.stateSince = nowSave
                 existing.name = name
                 existing.service = service
                 existing.url = url
@@ -1031,12 +1174,7 @@ class MainActivity : Activity() {
                 existing.state = state
                 existing.creditNote = creditField.text.toString().trim()
                 existing.creditLow = creditLowCheck.isChecked
-                // A past reset time must not silently cancel a fresh mark.
-                if (!creditLowCheck.isChecked ||
-                    existing.creditResetAt <= System.currentTimeMillis()
-                ) {
-                    existing.creditResetAt = 0L
-                }
+                existing.creditResetAt = chosenResetAt
                 act(AllTexts.urdu.actAccountEdited, AllTexts.english.actAccountEdited, name)
             }
             val saved = save()
@@ -1167,7 +1305,8 @@ class MainActivity : Activity() {
                     // ON but Closed: babar has not logged in yet, so the
                     // state stays honest until he marks it Open himself.
                     isOn = true, state = AccountState.CLOSED,
-                    creditNote = "", creditLow = false, createdAt = now
+                    creditNote = "", creditLow = false, createdAt = now,
+                    stateSince = now
                 )
             )
         }
@@ -1275,7 +1414,26 @@ class MainActivity : Activity() {
 
     // ---------- command form ----------
 
-    private fun showCommandDialog(fixedAccount: Account?) {
+    private fun warningText(account: Account): String =
+        Logic.accountWarnings(data, account, System.currentTimeMillis())
+            .joinToString("\n") { warning ->
+                "⚠ " + when (warning) {
+                    Logic.AccountWarning.NO_LINK -> t.warnNoLink
+                    Logic.AccountWarning.OFF -> t.warnOff
+                    Logic.AccountWarning.CLOSED -> t.warnClosed
+                    Logic.AccountWarning.PERMISSION -> t.warnPermission
+                    Logic.AccountWarning.CREDIT_LOW -> t.warnCreditLow
+                    Logic.AccountWarning.BUSY -> t.warnBusy
+                }
+            }
+
+    /**
+     * Give a command, or edit/reassign an existing one ([editing]).
+     * The account list shows state and credit mark, and a warning line
+     * explains any problem — but saving is never blocked: babar may queue
+     * work for a closed account on purpose. Information, not a lock.
+     */
+    private fun showCommandDialog(fixedAccount: Account?, editing: CommandItem? = null) {
         if (data.accounts.isEmpty()) {
             toast(t.noAccountsTitle)
             return
@@ -1286,36 +1444,81 @@ class MainActivity : Activity() {
             setBackgroundColor(pal.bg)
             layoutDirection = if (urdu) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
         }
+        val now = System.currentTimeMillis()
         val ordered = data.accounts.sortedWith(
             compareByDescending<Account> { it.isOn }.thenBy { Logic.naturalNameKey(it.name) }
         )
+        val warningView = text("", 13f, pal.amber)
+        fun refreshWarning(account: Account) {
+            val warning = warningText(account)
+            warningView.text = warning
+            warningView.visibility = if (warning.isEmpty()) View.GONE else View.VISIBLE
+        }
         var accountSpinner: Spinner? = null
         if (fixedAccount == null) {
             form.addView(text(t.chooseAccount, 14f, pal.text, bold = true))
-            val best = Logic.suggestBest(data, System.currentTimeMillis())
+            val best = Logic.suggestBest(data, now)
             val labels = ordered.map { account ->
                 account.name +
-                    (if (account.service.isNotBlank()) " · " + account.service else "") +
-                    (if (best != null && account.id == best.id) "  ★" else "")
+                    (if (best != null && account.id == best.id) " ★" else "") +
+                    (if (account.service.isNotBlank() &&
+                        !account.name.contains(account.service, ignoreCase = true)
+                    ) " · " + account.service else "") +
+                    " · " + stateLabel(account.state) +
+                    (if (!account.isOn) " · " + t.off else "") +
+                    (if (Logic.isCreditLow(account, now)) " · " + t.creditLowBadge else "")
             }
-            val start = if (best == null) 0 else ordered.indexOfFirst { it.id == best.id }
-            accountSpinner = spinnerOf(labels, if (start >= 0) start else 0)
+            val startAccount = editing?.let { data.accountById(it.accountId) } ?: best
+            val start = if (startAccount == null) 0
+                else ordered.indexOfFirst { it.id == startAccount.id }
+            accountSpinner = spinnerOf(labels, if (start >= 0) start else 0, wrap = true)
             form.addView(accountSpinner)
+            form.addView(spacer(6))
+            form.addView(warningView)
+            refreshWarning(ordered[if (start >= 0) start else 0])
+            accountSpinner.onItemSelectedListener =
+                object : android.widget.AdapterView.OnItemSelectedListener {
+                    override fun onItemSelected(
+                        parent: android.widget.AdapterView<*>?, view: View?,
+                        pos: Int, id: Long
+                    ) {
+                        refreshWarning(ordered[pos])
+                    }
+
+                    override fun onNothingSelected(
+                        parent: android.widget.AdapterView<*>?
+                    ) {}
+                }
             form.addView(spacer(10))
         } else {
             form.addView(text(fixedAccount.name, 16f, pal.text, bold = true))
+            form.addView(
+                text(
+                    stateLabel(fixedAccount.state) +
+                        (if (!fixedAccount.isOn) " · " + t.off else "") +
+                        (if (Logic.isCreditLow(fixedAccount, now)) {
+                            " · " + t.creditLowBadge
+                        } else ""),
+                    13f, pal.muted
+                )
+            )
+            form.addView(spacer(6))
+            form.addView(warningView)
+            refreshWarning(fixedAccount)
             form.addView(spacer(8))
         }
-        val (textBox, textField) = formField(t.commandText, t.commandHint, "", multi = true)
+        val (textBox, textField) = formField(
+            t.commandText, t.commandHint, editing?.text ?: "", multi = true
+        )
         form.addView(textBox)
 
-        val dialog = dialogBuilder()
-            .setTitle(t.addCommand)
+        val builder = dialogBuilder()
+            .setTitle(if (editing == null) t.addCommand else t.editCommand)
             .setView(ScrollView(this).apply { addView(form) })
             .setPositiveButton(t.save, null)
-            .setNeutralButton(t.saveCopyOpen, null)
             .setNegativeButton(t.cancel, null)
-            .create()
+        if (editing == null) builder.setNeutralButton(t.saveCopyOpen, null)
+        val dialog = builder.create()
         dialog.show()
         fun saveCommand(copyAndOpenService: Boolean) {
             val commandText = textField.text.toString().trim()
@@ -1324,7 +1527,22 @@ class MainActivity : Activity() {
                 return
             }
             val account = fixedAccount ?: ordered[accountSpinner!!.selectedItemPosition]
-            val now = System.currentTimeMillis()
+            val saveNow = System.currentTimeMillis()
+            if (editing != null) {
+                // Edit/reassign: text and account change, status stays.
+                editing.text = commandText
+                editing.accountId = account.id
+                editing.updatedAt = saveNow
+                act(
+                    AllTexts.urdu.actCommandEdited,
+                    AllTexts.english.actCommandEdited, account.name
+                )
+                val saved = save()
+                dialog.dismiss()
+                render()
+                if (saved) toast(t.commandSaved)
+                return
+            }
             data.commands.add(
                 CommandItem(
                     id = Logic.newId(), accountId = account.id, text = commandText,
@@ -1334,7 +1552,7 @@ class MainActivity : Activity() {
                     } else {
                         CommandStatus.PENDING
                     },
-                    createdAt = now, updatedAt = now
+                    createdAt = saveNow, updatedAt = saveNow
                 )
             )
             act(AllTexts.urdu.actCommandAdded, AllTexts.english.actCommandAdded, account.name)
@@ -1349,8 +1567,10 @@ class MainActivity : Activity() {
         }
         dialog.getButton(AlertDialog.BUTTON_POSITIVE)
             .setOnClickListener { saveCommand(false) }
-        dialog.getButton(AlertDialog.BUTTON_NEUTRAL)
-            .setOnClickListener { saveCommand(true) }
+        if (editing == null) {
+            dialog.getButton(AlertDialog.BUTTON_NEUTRAL)
+                .setOnClickListener { saveCommand(true) }
+        }
     }
 
     // ---------- commands tab ----------
@@ -1364,6 +1584,23 @@ class MainActivity : Activity() {
             if (data.accounts.isEmpty()) toast(t.noAccountsTitle) else showBulkTasksDialog()
         })
         content.addView(spacer(10))
+
+        val searchBox = EditText(this).apply {
+            hint = t.commandSearchHint
+            setText(commandSearch)
+            setSelection(commandSearch.length)
+            textSize = 15f
+            setTextColor(pal.text)
+            setHintTextColor(pal.muted)
+            background = rounded(pal.card, pal.cardEdge)
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            inputType = InputType.TYPE_CLASS_TEXT
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        }
+        content.addView(searchBox)
+        content.addView(spacer(8))
 
         val filterRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         content.addView(filterRow)
@@ -1391,109 +1628,158 @@ class MainActivity : Activity() {
         addFilter(t.statusDone, CommandStatus.DONE)
         content.addView(spacer(10))
 
-        val shown = data.commands
-            .filter { commandFilter == null || it.status == commandFilter }
-            .sortedWith(
-                compareBy<CommandItem> { it.status.ordinal }
-                    .thenByDescending { it.createdAt }
-            )
-        if (shown.isEmpty()) {
-            content.addView(text(t.noCommands, 14f, pal.muted))
-            return
-        }
-        for (command in shown) {
-            val account = data.accountById(command.accountId)
-            val card = card()
-            card.addView(text(command.text, 15.5f, pal.text))
-            card.addView(spacer(4))
-            val meta = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
+        val listBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        content.addView(listBox)
+        fun fillList() {
+            listBox.removeAllViews()
+            val shown = data.commands
+                .filter { command ->
+                    (commandFilter == null || command.status == commandFilter) &&
+                        Logic.commandMatches(
+                            command, data.accountById(command.accountId), commandSearch
+                        )
+                }
+                .sortedWith(
+                    compareBy<CommandItem> { it.status.ordinal }
+                        .thenByDescending { it.createdAt }
+                )
+            if (shown.isEmpty()) {
+                listBox.addView(
+                    text(
+                        if (commandSearch.isNotBlank() || commandFilter != null) {
+                            t.noMatch
+                        } else t.noCommands,
+                        14f, pal.muted
+                    )
+                )
+                return
             }
-            meta.addView(
-                chip(
-                    statusLabel(command.status),
-                    when (command.status) {
-                        CommandStatus.PENDING -> pal.amber
-                        CommandStatus.RUNNING -> pal.green
-                        CommandStatus.DONE -> pal.muted
+            for (command in shown) {
+                val account = data.accountById(command.accountId)
+                val card = card()
+                card.addView(text(command.text, 15.5f, pal.text))
+                card.addView(spacer(4))
+                val meta = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                }
+                meta.addView(
+                    chip(
+                        statusLabel(command.status),
+                        when (command.status) {
+                            CommandStatus.PENDING -> pal.amber
+                            CommandStatus.RUNNING -> pal.green
+                            CommandStatus.DONE -> pal.muted
+                        }
+                    )
+                )
+                meta.addView(spacer(6).apply {
+                    layoutParams = LinearLayout.LayoutParams(dp(6), 1)
+                })
+                meta.addView(
+                    text(
+                        (account?.name ?: "—") + "  ·  " + formatTime(command.createdAt),
+                        13f, pal.muted
+                    ).apply {
+                        layoutParams = LinearLayout.LayoutParams(
+                            0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+                        )
                     }
                 )
-            )
-            meta.addView(spacer(6).apply { layoutParams = LinearLayout.LayoutParams(dp(6), 1) })
-            meta.addView(
-                text(
-                    (account?.name ?: "—") + "  ·  " + formatTime(command.createdAt),
-                    13f, pal.muted
-                ).apply {
-                    layoutParams = LinearLayout.LayoutParams(
-                        0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
-                    )
+                card.addView(meta)
+                card.addView(spacer(10))
+                val nextAction = when (command.status) {
+                    CommandStatus.PENDING -> t.start
+                    CommandStatus.RUNNING -> t.markDone
+                    CommandStatus.DONE -> t.reopen
                 }
-            )
-            card.addView(meta)
-            card.addView(spacer(10))
-            val nextAction = when (command.status) {
-                CommandStatus.PENDING -> t.start
-                CommandStatus.RUNNING -> t.markDone
-                CommandStatus.DONE -> t.reopen
-            }
-            card.addView(row(
-                button(t.copy) { copyText(command.text) },
-                button(nextAction, primary = command.status != CommandStatus.DONE) {
-                    command.status = when (command.status) {
-                        CommandStatus.PENDING -> CommandStatus.RUNNING
-                        CommandStatus.RUNNING -> CommandStatus.DONE
-                        CommandStatus.DONE -> CommandStatus.PENDING
-                    }
-                    command.updatedAt = System.currentTimeMillis()
-                    val accountName = account?.name ?: "—"
-                    when (command.status) {
-                        CommandStatus.RUNNING -> act(
-                            AllTexts.urdu.actCommandStarted,
-                            AllTexts.english.actCommandStarted, accountName
-                        )
-                        CommandStatus.DONE -> act(
-                            AllTexts.urdu.actCommandDone,
-                            AllTexts.english.actCommandDone, accountName
-                        )
-                        CommandStatus.PENDING -> {}
-                    }
-                    save(); render()
-                },
-                button(t.delete, danger = true) {
-                    dialogBuilder()
-                        .setTitle(t.deleteCommandTitle)
-                        .setMessage(command.text)
-                        .setPositiveButton(t.delete) { _, _ ->
-                            data.commands.removeAll { it.id == command.id }
-                            val saved = save(); render()
-                            if (saved) toast(t.deleted)
-                        }
-                        .setNegativeButton(t.cancel, null)
-                        .show()
-                }
-            ))
-            if (account != null) {
-                card.addView(spacer(6))
                 card.addView(row(
-                    button(t.copyAndOpen, primary = true) {
-                        if (command.status == CommandStatus.PENDING) {
-                            command.status = CommandStatus.RUNNING
-                            command.updatedAt = System.currentTimeMillis()
-                            act(
-                                AllTexts.urdu.actCommandStarted,
-                                AllTexts.english.actCommandStarted, account.name
-                            )
-                            save()
+                    button(t.copy) { copyText(command.text) },
+                    button(nextAction, primary = command.status != CommandStatus.DONE) {
+                        command.status = when (command.status) {
+                            CommandStatus.PENDING -> CommandStatus.RUNNING
+                            CommandStatus.RUNNING -> CommandStatus.DONE
+                            CommandStatus.DONE -> CommandStatus.PENDING
                         }
-                        copyAndOpen(account, command.text)
+                        command.updatedAt = System.currentTimeMillis()
+                        val accountName = account?.name ?: "—"
+                        when (command.status) {
+                            CommandStatus.RUNNING -> act(
+                                AllTexts.urdu.actCommandStarted,
+                                AllTexts.english.actCommandStarted, accountName
+                            )
+                            CommandStatus.DONE -> act(
+                                AllTexts.urdu.actCommandDone,
+                                AllTexts.english.actCommandDone, accountName
+                            )
+                            CommandStatus.PENDING -> act(
+                                AllTexts.urdu.actCommandReopened,
+                                AllTexts.english.actCommandReopened, accountName
+                            )
+                        }
+                        save(); render()
                     },
-                    button(t.openService + " — " + account.name) { openAccount(account) }
+                    button(t.delete, danger = true) {
+                        dialogBuilder()
+                            .setTitle(t.deleteCommandTitle)
+                            .setMessage(command.text)
+                            .setPositiveButton(t.delete) { _, _ ->
+                                data.commands.removeAll { it.id == command.id }
+                                act(
+                                    AllTexts.urdu.actCommandDeleted,
+                                    AllTexts.english.actCommandDeleted,
+                                    account?.name ?: "—"
+                                )
+                                val saved = save(); render()
+                                if (saved) toast(t.deleted)
+                            }
+                            .setNegativeButton(t.cancel, null)
+                            .show()
+                    }
                 ))
+                card.addView(spacer(6))
+                if (account != null) {
+                    card.addView(row(
+                        button(t.copyAndOpen, primary = true) {
+                            // Copy-and-open starts the work again, even
+                            // when the command was already marked done.
+                            if (command.status != CommandStatus.RUNNING &&
+                                Logic.openUrlFor(account) != null
+                            ) {
+                                command.status =
+                                    Logic.statusAfterCopyOpen(command.status)
+                                command.updatedAt = System.currentTimeMillis()
+                                act(
+                                    AllTexts.urdu.actCommandStarted,
+                                    AllTexts.english.actCommandStarted, account.name
+                                )
+                                save()
+                            }
+                            copyAndOpen(account, command.text)
+                            render()
+                        },
+                        button(t.edit) { showCommandDialog(null, editing = command) },
+                        button(t.openService + " — " + account.name) {
+                            openAccount(account)
+                        }
+                    ))
+                } else {
+                    card.addView(row(
+                        button(t.edit) { showCommandDialog(null, editing = command) }
+                    ))
+                }
+                listBox.addView(card)
             }
-            content.addView(card)
         }
+        fillList()
+        searchBox.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun afterTextChanged(s: Editable?) {
+                commandSearch = s?.toString() ?: ""
+                fillList()
+            }
+        })
     }
 
     private fun copyText(value: String, showToast: Boolean = true) {
@@ -1569,8 +1855,15 @@ class MainActivity : Activity() {
         langCard.addView(text(t.theme, 16f, pal.text, bold = true))
         langCard.addView(spacer(8))
         langCard.addView(row(
-            button(t.dark, primary = dark) { dark = true; save(); render() },
-            button(t.light, primary = !dark) { dark = false; save(); render() }
+            button(t.themeSystem, primary = themeChoice == "system") {
+                themeChoice = "system"; save(); render()
+            },
+            button(t.dark, primary = themeChoice == "dark") {
+                themeChoice = "dark"; save(); render()
+            },
+            button(t.light, primary = themeChoice == "light") {
+                themeChoice = "light"; save(); render()
+            }
         ))
         content.addView(langCard)
 
@@ -1608,7 +1901,7 @@ class MainActivity : Activity() {
                         )
                         .setPositiveButton(t.save) { _, _ ->
                             data = restored
-                            search = ""; filter = Filter.ALL; commandFilter = null
+                            search = ""; commandSearch = ""; filter = Filter.ALL; commandFilter = null
                             // Remove the snapshot only after the save succeeds.
                             if (save()) {
                                 prefs().edit().remove("data_before_import")
@@ -1677,7 +1970,7 @@ class MainActivity : Activity() {
                                 toast(t.saveFailed)
                             } else {
                                 data = restored
-                                search = ""; filter = Filter.ALL; commandFilter = null
+                                search = ""; commandSearch = ""; filter = Filter.ALL; commandFilter = null
                                 if (save()) {
                                     prefs().edit().remove("data_corrupt_backup")
                                         .remove("data_corrupt_at").commit()
@@ -1718,7 +2011,7 @@ class MainActivity : Activity() {
         about.addView(text(t.appName, 16f, pal.text, bold = true))
         about.addView(
             text(
-                t.versionLabel + " 1.6  ·  " + t.totalAccounts + ": " + stats.totalAccounts +
+                t.versionLabel + " 1.7  ·  " + t.totalAccounts + ": " + stats.totalAccounts +
                     "  ·  " + t.commands + ": " + data.commands.size,
                 13.5f, pal.muted
             )
@@ -1732,6 +2025,7 @@ class MainActivity : Activity() {
                 .setPositiveButton(t.delete) { _, _ ->
                     data = AppData()
                     search = ""
+                    commandSearch = ""
                     filter = Filter.ALL
                     commandFilter = null
                     // Save the empty data first; only then remove the
@@ -1884,6 +2178,7 @@ class MainActivity : Activity() {
                         }
                         data = parsed
                         search = ""
+                        commandSearch = ""
                         filter = Filter.ALL
                         commandFilter = null
                         act(AllTexts.urdu.actImported, AllTexts.english.actImported, t.appName)

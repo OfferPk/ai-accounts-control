@@ -22,7 +22,7 @@ so a new version installs over the old one and your data stays.
 - Dashboard: total accounts, ON, open, permission waiting, today's commands,
   credit-low count — big numbers, one glance.
 - "Best free account" suggestion for the next task, computed only from the
-  state you wrote yourself (ON, open, credit not marked low, least work).
+  state you wrote yourself (ON, open, link written, credit not marked low, least work).
 - Account cards: name, service, state (open / closed / permission needed),
   ON/OFF, today's and total commands, last command time, credit note.
 - Add many accounts at once: pick a service and a count (e.g. 17) and the
@@ -33,7 +33,11 @@ so a new version installs over the old one and your data stays.
   to the best free account, load spread across accounts, preview first.
 - Commands: write a task, assign it to an account, mark it running / done,
   copy it to paste into the service. One button saves the command, copies
-  it and opens the service.
+  it and opens the service. Commands can be searched, edited and moved to
+  another account; the account picker shows state and credit mark and
+  warns about a closed, credit-low or link-less account (it never blocks
+  saving — the choice stays yours). Account cards show when the service
+  was last opened and since when the account is in its current state.
 - Credit-low mark with a return time: pick when the credit comes back
   (1 hour, 3 hours, tonight, tomorrow morning) and the mark clears itself
   when that time passes. The card shows how long is left.

@@ -167,4 +167,22 @@ class StoreTest {
         assertEquals("", restored.accounts[0].url)
         assertEquals(CommandStatus.PENDING, restored.commands[0].status)
     }
+
+    @Test
+    fun lastOpenedAndStateSinceRoundTripAndOldBackupReadsZero() {
+        val data = sample()
+        data.accounts[0].lastOpenedAt = 111222333L
+        data.accounts[0].stateSince = 444555666L
+        val restored = Store.fromJson(Store.toJson(data, 9999L))!!
+        assertEquals(111222333L, restored.accounts[0].lastOpenedAt)
+        assertEquals(444555666L, restored.accounts[0].stateSince)
+        assertEquals(0L, restored.accounts[1].lastOpenedAt)
+        // Old backup without the new fields still imports, as 0.
+        val old = """{"app":"ai-accounts-control","schema":1,
+            "accounts":[{"id":"a1","name":"Claude 1","service":"Claude"}],
+            "commands":[]}"""
+        val oldRestored = Store.fromJson(old)!!
+        assertEquals(0L, oldRestored.accounts[0].lastOpenedAt)
+        assertEquals(0L, oldRestored.accounts[0].stateSince)
+    }
 }

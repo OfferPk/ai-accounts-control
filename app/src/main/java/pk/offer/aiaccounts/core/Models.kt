@@ -28,12 +28,16 @@ data class Account(
     val createdAt: Long,
     /** When babar expects the credit back (epoch millis), 0 = no time set.
      *  Manual only: the app cannot read a website's quota or reset time. */
-    var creditResetAt: Long = 0L
+    var creditResetAt: Long = 0L,
+    /** Last time babar opened this account's service from the app, 0 = never. */
+    var lastOpenedAt: Long = 0L,
+    /** Since when the account is in its current state, 0 = not recorded. */
+    var stateSince: Long = 0L
 )
 
 data class CommandItem(
     val id: String,
-    val accountId: String,
+    var accountId: String,
     var text: String,
     var status: CommandStatus,
     val createdAt: Long,

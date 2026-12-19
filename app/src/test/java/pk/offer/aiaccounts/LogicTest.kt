@@ -414,4 +414,92 @@ class LogicTest {
         assertTrue(AllTexts.english.honestyBody.contains("password"))
         assertTrue(AllTexts.english.honestyBody.contains("cannot read"))
     }
+
+    @Test
+    fun nextAccountNameSkipsExistingNumbers() {
+        assertEquals(
+            "Claude 2",
+            Logic.nextAccountName("Claude", listOf("Claude 1", "Claude 3", "Gemini 1"))
+        )
+        assertEquals("Claude 1", Logic.nextAccountName("Claude", emptyList()))
+        assertEquals(
+            "Claude 2",
+            Logic.nextAccountName("Claude", listOf(" claude 1 "))
+        )
+    }
+
+    @Test
+    fun accountWarningsAndBestSuggestionSkipsNoLink() {
+        val noLink = account("nolink", "NoLink").apply { url = "" }
+        val closed = account("closed", "Closed", state = AccountState.CLOSED)
+        val low = account("low", "Low", creditLow = true)
+        val busy = account("busy", "Busy")
+        val data = AppData(
+            accounts = mutableListOf(noLink, closed, low, busy),
+            commands = mutableListOf(
+                command("c1", "busy", now), command("c2", "busy", now),
+                command("c3", "busy", now)
+            )
+        )
+        assertTrue(
+            Logic.accountWarnings(data, noLink, now)
+                .contains(Logic.AccountWarning.NO_LINK)
+        )
+        assertTrue(
+            Logic.accountWarnings(data, closed, now)
+                .contains(Logic.AccountWarning.CLOSED)
+        )
+        assertTrue(
+            Logic.accountWarnings(data, low, now)
+                .contains(Logic.AccountWarning.CREDIT_LOW)
+        )
+        assertTrue(
+            Logic.accountWarnings(data, busy, now)
+                .contains(Logic.AccountWarning.BUSY)
+        )
+        val ready = account("ready", "Ready")
+        assertTrue(Logic.accountWarnings(data, ready, now).isEmpty())
+        // A no-link account is never the best suggestion or a bulk-task pick.
+        val onlyNoLink = AppData(accounts = mutableListOf(noLink))
+        assertNull(Logic.suggestBest(onlyNoLink, now))
+        assertNull(Logic.distributeTasks(onlyNoLink, listOf("task"), null, now)[0].second)
+    }
+
+    @Test
+    fun copyOpenAlwaysStartsTheCommandAgain() {
+        assertEquals(
+            CommandStatus.RUNNING,
+            Logic.statusAfterCopyOpen(CommandStatus.PENDING)
+        )
+        assertEquals(
+            CommandStatus.RUNNING,
+            Logic.statusAfterCopyOpen(CommandStatus.RUNNING)
+        )
+        assertEquals(
+            CommandStatus.RUNNING,
+            Logic.statusAfterCopyOpen(CommandStatus.DONE)
+        )
+    }
+
+    @Test
+    fun themeChoiceDarkLightOrFollowPhone() {
+        assertTrue(Logic.isDark("dark", systemNight = false))
+        assertFalse(Logic.isDark("light", systemNight = true))
+        assertTrue(Logic.isDark("system", systemNight = true))
+        assertFalse(Logic.isDark("system", systemNight = false))
+    }
+
+    @Test
+    fun commandSearchMatchesTextAccountAndService() {
+        val acc = account("a1", "Claude 1")
+        val cmd = CommandItem("c1", "a1", "رپورٹ بناؤ", CommandStatus.DONE, now, now)
+        assertTrue(Logic.commandMatches(cmd, acc, ""))
+        assertTrue(Logic.commandMatches(cmd, acc, "رپورٹ"))
+        assertTrue(Logic.commandMatches(cmd, acc, "claude 1"))
+        assertTrue(Logic.commandMatches(cmd, acc, "CLAUDE"))
+        assertFalse(Logic.commandMatches(cmd, acc, "gemini"))
+        // Reassign keeps the status: only the account changes.
+        cmd.accountId = "a2"
+        assertEquals(CommandStatus.DONE, cmd.status)
+    }
 }

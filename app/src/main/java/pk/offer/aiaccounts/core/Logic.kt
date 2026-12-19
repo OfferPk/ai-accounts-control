@@ -93,7 +93,8 @@ object Logic {
      */
     fun suggestBest(data: AppData, now: Long): Account? {
         val candidates = data.accounts.filter {
-            it.isOn && it.state == AccountState.OPEN && !isCreditLow(it, now)
+            it.isOn && it.state == AccountState.OPEN && !isCreditLow(it, now) &&
+                openUrlFor(it) != null
         }
         if (candidates.isEmpty()) return null
         return candidates.sortedWith(
@@ -170,7 +171,9 @@ object Logic {
     ): List<String> {
         val base = service.trim()
         if (base.isEmpty() || count !in 1..MAX_BULK_ACCOUNTS) return emptyList()
-        val taken = existingNames.map { it.trim().lowercase() }.toMutableSet()
+        val taken = existingNames.map {
+            it.trim().replace(Regex("\\s+"), " ").lowercase()
+        }.toMutableSet()
         val names = mutableListOf<String>()
         var number = 1
         while (names.size < count) {
@@ -227,7 +230,7 @@ object Logic {
         return tasks.map { task ->
             val candidates = data.accounts.filter { account ->
                 account.isOn && account.state == AccountState.OPEN &&
-                    !isCreditLow(account, now) &&
+                    !isCreditLow(account, now) && openUrlFor(account) != null &&
                     (service.isNullOrBlank() ||
                         account.service.equals(service.trim(), ignoreCase = true))
             }
@@ -335,5 +338,52 @@ object Logic {
         val a = bare(host)
         val b = bare(presetHost)
         return a != b && !a.endsWith(".$b") && !b.endsWith(".$a")
+    }
+
+    // ---------- daily-use helpers (v1.7) ----------
+
+    /** Next free numbered name for a service, e.g. "Claude 2" when 1 and 3 exist. */
+    fun nextAccountName(service: String, existingNames: Collection<String>): String =
+        bulkAccountNames(service, 1, existingNames).firstOrNull()
+            ?: (service.trim() + " 1")
+
+    /** Things babar should know before giving a command to an account. */
+    enum class AccountWarning { NO_LINK, OFF, CLOSED, PERMISSION, CREDIT_LOW, BUSY }
+
+    /**
+     * Warnings for the command dialog. Information only — babar may still
+     * save on purpose (for example queue work for a closed account).
+     */
+    fun accountWarnings(data: AppData, account: Account, now: Long): List<AccountWarning> {
+        val warnings = mutableListOf<AccountWarning>()
+        if (openUrlFor(account) == null) warnings.add(AccountWarning.NO_LINK)
+        if (!account.isOn) warnings.add(AccountWarning.OFF)
+        when (account.state) {
+            AccountState.CLOSED -> warnings.add(AccountWarning.CLOSED)
+            AccountState.PERMISSION -> warnings.add(AccountWarning.PERMISSION)
+            AccountState.OPEN -> {}
+        }
+        if (isCreditLow(account, now)) warnings.add(AccountWarning.CREDIT_LOW)
+        if (activeCountFor(data, account.id) >= 3) warnings.add(AccountWarning.BUSY)
+        return warnings
+    }
+
+    /** Copy-and-open means the work starts again, even from DONE. */
+    fun statusAfterCopyOpen(status: CommandStatus): CommandStatus = CommandStatus.RUNNING
+
+    /** Dark or not: "dark"/"light" are babar's own pick, anything else follows the phone. */
+    fun isDark(themeChoice: String, systemNight: Boolean): Boolean = when (themeChoice) {
+        "dark" -> true
+        "light" -> false
+        else -> systemNight
+    }
+
+    /** Command search: matches the task text or the account name, any case. */
+    fun commandMatches(command: CommandItem, account: Account?, query: String): Boolean {
+        val q = query.trim().lowercase()
+        if (q.isEmpty()) return true
+        return command.text.lowercase().contains(q) ||
+            (account?.name?.lowercase()?.contains(q) == true) ||
+            (account?.service?.lowercase()?.contains(q) == true)
     }
 }
