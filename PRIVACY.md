@@ -18,3 +18,7 @@ What it never does:
 - Backup files contain account names, commands and notes (never a
   password). A backup leaves the phone only when you share/save it
   yourself — keep it somewhere safe.
+
+Official releases only: install this app only from
+https://github.com/OfferPk/ai-accounts-control/releases — signing certificate
+SHA-256 `1F:79:7B:E1:E6:37:38:FC:87:C6:78:99:F0:42:A8:25:A8:3E:52:74:3D:18:81:80:8C:3B:AE:01:C5:C8:0C:B9`.

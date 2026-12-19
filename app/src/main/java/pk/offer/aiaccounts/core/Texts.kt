@@ -166,7 +166,11 @@ data class Texts(
     val undoImport: String,
     val undoImportDone: String,
     val bulkTasksTooMany: String,
-    val bulkTasksUnassignedKept: String
+    val bulkTasksUnassignedKept: String,
+    val foreignLinkTitle: String,
+    val foreignLinkBody: String,
+    val openAnyway: String,
+    val copiedButNotOpened: String
 )
 
 object AllTexts {
@@ -335,7 +339,11 @@ object AllTexts {
         undoImport = "بیک اپ سے پہلے والا ڈیٹا واپس لائیں",
         undoImportDone = "پہلے والا ڈیٹا واپس آ گیا۔",
         bulkTasksTooMany = "زیادہ سے زیادہ 20 کام ایک ساتھ بانٹے جاتے ہیں۔ اس بار نہ لیے گئے کام:",
-        bulkTasksUnassignedKept = "جن کاموں کو خالی اکاؤنٹ نہیں ملا وہ دوبارہ دکھا دیے گئے ہیں، کھوئے نہیں۔"
+        bulkTasksUnassignedKept = "جن کاموں کو خالی اکاؤنٹ نہیں ملا وہ دوبارہ دکھا دیے گئے ہیں، کھوئے نہیں۔",
+        foreignLinkTitle = "یہ لنک اس سروس کی اصل ویب سائٹ کا نہیں لگتا",
+        foreignLinkBody = "اس اکاؤنٹ کا لنک اس ویب سائٹ پر جاتا ہے:",
+        openAnyway = "پھر بھی کھولیں",
+        copiedButNotOpened = "کمانڈ نقل ہو گئی، لیکن سروس نہیں کھلی۔"
     )
 
     val english = Texts(
@@ -503,6 +511,10 @@ object AllTexts {
         undoImport = "Bring back data from before the restore",
         undoImportDone = "The earlier data is back.",
         bulkTasksTooMany = "At most 20 tasks are shared out at once. Extra tasks not taken this time:",
-        bulkTasksUnassignedKept = "Tasks that found no free account are shown again — they were not lost."
+        bulkTasksUnassignedKept = "Tasks that found no free account are shown again — they were not lost.",
+        foreignLinkTitle = "This link does not look like the real website for this service",
+        foreignLinkBody = "This account link goes to this website:",
+        openAnyway = "Open anyway",
+        copiedButNotOpened = "Command copied, but the service did not open."
     )
 }

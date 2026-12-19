@@ -70,6 +70,12 @@ a `v*` tag publishes the release.
 
 Signing: `app/debug.keystore` (PKCS12, alias `androiddebugkey`) is committed
 on purpose and must never be replaced, or update-over-install breaks.
+Signing certificate SHA-256 fingerprint:
+`1F:79:7B:E1:E6:37:38:FC:87:C6:78:99:F0:42:A8:25:A8:3E:52:74:3D:18:81:80:8C:3B:AE:01:C5:C8:0C:B9`
+
+Only install APKs from this repository's official Releases page. If an APK
+from anywhere else asks to install over this app, refuse it — a different
+signing key means it is not this app.
 
 ## License
 

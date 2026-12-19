@@ -11,7 +11,9 @@ import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.os.PersistableBundle
 import android.text.Editable
 import android.text.InputType
 import android.text.TextWatcher
@@ -28,6 +30,7 @@ import android.widget.Spinner
 import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
+import java.io.File
 import pk.offer.aiaccounts.core.Account
 import pk.offer.aiaccounts.core.AccountState
 import pk.offer.aiaccounts.core.AllTexts
@@ -735,6 +738,21 @@ class MainActivity : Activity() {
             if (showToast) toast(t.noLink)
             return false
         }
+        // A known service pointing at a different website may be a
+        // look-alike login page: warn with the real host, open only on yes.
+        if (Logic.isForeignPresetLink(account)) {
+            dialogBuilder()
+                .setTitle(t.foreignLinkTitle)
+                .setMessage(t.foreignLinkBody + "\n" + (Logic.hostOf(url) ?: url))
+                .setPositiveButton(t.openAnyway) { _, _ -> doOpen(account, url, showToast) }
+                .setNegativeButton(t.cancel, null)
+                .show()
+            return true
+        }
+        return doOpen(account, url, showToast)
+    }
+
+    private fun doOpen(account: Account, url: String, showToast: Boolean): Boolean {
         return try {
             startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
             act(AllTexts.urdu.actOpened, AllTexts.english.actOpened, account.name)
@@ -1480,7 +1498,14 @@ class MainActivity : Activity() {
 
     private fun copyText(value: String, showToast: Boolean = true) {
         val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        clipboard.setPrimaryClip(ClipData.newPlainText("command", value))
+        val clip = ClipData.newPlainText("command", value)
+        // Hide the copied command from the clipboard preview on Android 13+.
+        if (Build.VERSION.SDK_INT >= 33) {
+            clip.description.extras = PersistableBundle().apply {
+                putBoolean("android.content.extra.IS_SENSITIVE", true)
+            }
+        }
+        clipboard.setPrimaryClip(clip)
         if (showToast) toast(t.copied)
     }
 
@@ -1491,11 +1516,16 @@ class MainActivity : Activity() {
             toast(t.copied)
             return
         }
+        if (Logic.isForeignPresetLink(account)) {
+            toast(t.copied)
+            openAccount(account, showToast = true)
+            return
+        }
         // One message only: success or failure, never both.
         if (openAccount(account, showToast = false)) {
             toast(t.copiedAndOpened)
         } else {
-            toast(t.cannotOpen)
+            toast(t.copiedButNotOpened)
         }
     }
 
@@ -1688,7 +1718,7 @@ class MainActivity : Activity() {
         about.addView(text(t.appName, 16f, pal.text, bold = true))
         about.addView(
             text(
-                t.versionLabel + " 1.5  ·  " + t.totalAccounts + ": " + stats.totalAccounts +
+                t.versionLabel + " 1.6  ·  " + t.totalAccounts + ": " + stats.totalAccounts +
                     "  ·  " + t.commands + ": " + data.commands.size,
                 13.5f, pal.muted
             )
@@ -1724,12 +1754,23 @@ class MainActivity : Activity() {
     private fun backupJson(): String = Store.toJson(data, System.currentTimeMillis())
 
     private fun shareBackup() {
-        val intent = Intent(Intent.ACTION_SEND).apply {
-            type = "text/plain"
-            putExtra(Intent.EXTRA_SUBJECT, "ai-accounts-control-backup.json")
-            putExtra(Intent.EXTRA_TEXT, backupJson())
-        }
+        // Send a real file, not long text: other apps can cut long text off
+        // and silently break the backup.
         try {
+            val file = File(cacheDir, BackupFileProvider.BACKUP_NAME)
+            file.writeText(backupJson())
+            val uri = Uri.parse(
+                "content://${BackupFileProvider.AUTHORITY}/${BackupFileProvider.BACKUP_NAME}"
+            )
+            val intent = Intent(Intent.ACTION_SEND).apply {
+                type = "application/json"
+                putExtra(Intent.EXTRA_SUBJECT, BackupFileProvider.BACKUP_NAME)
+                putExtra(Intent.EXTRA_STREAM, uri)
+                // Chooser receivers that read the URI from ClipData need the
+                // grant there too, or the share fails with SecurityException.
+                clipData = ClipData.newUri(contentResolver, BackupFileProvider.BACKUP_NAME, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
             startActivity(Intent.createChooser(intent, t.exportShare))
         } catch (e: Exception) {
             toast(t.cannotOpen)

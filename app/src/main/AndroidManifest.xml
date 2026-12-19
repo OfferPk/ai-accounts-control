@@ -35,6 +35,13 @@
             </intent-filter>
         </activity>
 
+        <!-- Shares only the backup JSON file from cache, read-only. -->
+        <provider
+            android:name=".BackupFileProvider"
+            android:authorities="pk.offer.aiaccounts.backup"
+            android:exported="false"
+            android:grantUriPermissions="true" />
+
     </application>
 
 </manifest>
