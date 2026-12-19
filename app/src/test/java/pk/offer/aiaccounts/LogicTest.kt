@@ -190,6 +190,18 @@ class LogicTest {
     }
 
     @Test
+    fun openUrlForOneButtonFlow() {
+        val withLink = account("a1")
+        assertEquals("https://claude.ai", Logic.openUrlFor(withLink))
+        val noLink = account("a2").apply { url = "" }
+        assertNull(Logic.openUrlFor(noLink))
+        val badLink = account("a3").apply { url = "javascript:alert(1)" }
+        assertNull(Logic.openUrlFor(badLink))
+        val plainHost = account("a4").apply { url = "gemini.google.com" }
+        assertEquals("https://gemini.google.com", Logic.openUrlFor(plainHost))
+    }
+
+    @Test
     fun accountNameMustNotBeBlank() {
         assertFalse(Logic.isValidAccountName(""))
         assertFalse(Logic.isValidAccountName("   "))

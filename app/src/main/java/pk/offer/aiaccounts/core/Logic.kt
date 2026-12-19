@@ -112,6 +112,13 @@ object Logic {
     fun isValidAccountName(name: String): Boolean = name.trim().isNotEmpty()
 
     /**
+     * The link to open for an account, or null when it has no usable link.
+     * Used by the one-button "write command, copy, open service" flow.
+     */
+    fun openUrlFor(account: Account): String? =
+        normalizeUrl(account.url)?.takeIf { it.isNotEmpty() }
+
+    /**
      * Normalises a service link. Empty stays empty (account without a link is
      * allowed; opening it then explains). Only http/https links are accepted,
      * so a pasted "javascript:" or similar can never be opened by the app.
