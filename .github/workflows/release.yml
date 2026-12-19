@@ -1,0 +1,60 @@
+name: Release APK
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Privacy guard - no INTERNET permission in manifest
+        run: |
+          if grep -E 'uses-permission[^>]*INTERNET' app/src/main/AndroidManifest.xml; then
+            echo "INTERNET permission found - this app must never have it"
+            exit 1
+          fi
+
+      - name: Unit tests
+        run: |
+          chmod +x gradlew
+          ./gradlew testDebugUnitTest --stacktrace
+
+      - name: Build signed release APK
+        run: ./gradlew assembleRelease --stacktrace
+
+      - name: Verify built APK has no INTERNET permission
+        run: |
+          AAPT2=$(find "$ANDROID_HOME/build-tools" -name aapt2 | sort -V | tail -1)
+          "$AAPT2" dump permissions app/build/outputs/apk/release/app-release.apk | tee /tmp/permissions.txt
+          if grep -i INTERNET /tmp/permissions.txt; then
+            echo "Built APK requests INTERNET - failing"
+            exit 1
+          fi
+
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          VN=$(grep -o 'versionName = "[^"]*"' app/build.gradle.kts | cut -d'"' -f2)
+          VC=$(grep -o 'versionCode = [0-9]*' app/build.gradle.kts | grep -o '[0-9]*')
+          TAG="v$VN"
+          cp app/build/outputs/apk/release/app-release.apk "ai-accounts-control-v$VN.apk"
+          NOTES="اے آئی اکاؤنٹس کنٹرول v$VN (versionCode $VC) — سارے اے آئی اکاؤنٹس ایک جگہ: ڈیش بورڈ، حالت، کمانڈ، کریڈٹ نوٹ اور حالیہ سرگرمی۔ ڈیٹا صرف فون میں، کوئی ہوسٹنگ نہیں، پاس ورڈ کبھی محفوظ نہیں ہوتا۔ AI Accounts Control v$VN: all your AI accounts in one place — dashboard, state, commands, credit notes, recent activity. Data stays on the phone, no hosting, passwords are never stored. APK ڈاؤن لوڈ کر کے انسٹال کریں۔"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "ai-accounts-control-v$VN.apk" --clobber
+            gh release edit "$TAG" --title "AI Accounts Control $TAG" --notes "$NOTES"
+          else
+            gh release create "$TAG" "ai-accounts-control-v$VN.apk" --title "AI Accounts Control $TAG" --notes "$NOTES"
+          fi

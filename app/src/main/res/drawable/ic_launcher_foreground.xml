@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <!-- four minds, one centre: accounts around one control point -->
+    <path android:strokeColor="#F2B544" android:strokeWidth="3"
+        android:pathData="M54,54 L34,34 M54,54 L74,34 M54,54 L34,74 M54,54 L74,74"/>
+    <path android:fillColor="#2FBF7F" android:pathData="M34,25a9,9 0,1 1,0.01 0z"/>
+    <path android:fillColor="#F2B544" android:pathData="M74,25a9,9 0,1 1,0.01 0z"/>
+    <path android:fillColor="#F2B544" android:pathData="M34,65a9,9 0,1 1,0.01 0z"/>
+    <path android:fillColor="#2FBF7F" android:pathData="M74,65a9,9 0,1 1,0.01 0z"/>
+    <path android:fillColor="#FFFFFF" android:pathData="M54,43a11,11 0,1 1,0.01 0z"/>
+    <path android:fillColor="#0B3D2E" android:pathData="M54,48a6,6 0,1 1,0.01 0z"/>
+</vector>

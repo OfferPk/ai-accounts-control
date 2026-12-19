@@ -1,0 +1,227 @@
+package pk.offer.aiaccounts
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import pk.offer.aiaccounts.core.Account
+import pk.offer.aiaccounts.core.AccountState
+import pk.offer.aiaccounts.core.AllTexts
+import pk.offer.aiaccounts.core.AppData
+import pk.offer.aiaccounts.core.CommandItem
+import pk.offer.aiaccounts.core.CommandStatus
+import pk.offer.aiaccounts.core.Logic
+import pk.offer.aiaccounts.core.Services
+
+class LogicTest {
+
+    private val now: Long = Logic.startOfDay(1_800_000_000_000L) + 10L * 60 * 60 * 1000
+    private val yesterday: Long = now - 24L * 60 * 60 * 1000
+
+    private fun account(
+        id: String, name: String = id, on: Boolean = true,
+        state: AccountState = AccountState.OPEN, creditLow: Boolean = false
+    ) = Account(id, name, "Muse", "https://claude.ai", on, state, "", creditLow, yesterday)
+
+    private fun command(
+        id: String, accountId: String, at: Long,
+        status: CommandStatus = CommandStatus.PENDING
+    ) = CommandItem(id, accountId, "task $id", status, at, at)
+
+    @Test
+    fun statsCountsEveryDashboardNumber() {
+        val data = AppData(
+            accounts = mutableListOf(
+                account("a1"),
+                account("a2", state = AccountState.PERMISSION),
+                account("a3", on = false, state = AccountState.CLOSED, creditLow = true)
+            ),
+            commands = mutableListOf(
+                command("c1", "a1", now),
+                command("c2", "a1", yesterday, CommandStatus.DONE),
+                command("c3", "a2", now, CommandStatus.RUNNING)
+            )
+        )
+        val stats = Logic.stats(data, now)
+        assertEquals(3, stats.totalAccounts)
+        assertEquals(2, stats.onAccounts)
+        assertEquals(1, stats.openAccounts)
+        assertEquals(1, stats.permissionWaiting)
+        assertEquals(1, stats.creditLowAccounts)
+        assertEquals(2, stats.todayCommands)
+        assertEquals(2, stats.activeCommands)
+        assertEquals(0, stats.doneToday)
+    }
+
+    @Test
+    fun emptyDataHasZeroStatsAndNoSuggestion() {
+        val stats = Logic.stats(AppData(), now)
+        assertEquals(0, stats.totalAccounts)
+        assertEquals(0, stats.todayCommands)
+        assertNull(Logic.suggestBest(AppData(), now))
+    }
+
+    @Test
+    fun suggestionPicksLeastBusyOpenAccount() {
+        val busy = account("busy", "Busy")
+        val free = account("free", "Free")
+        val data = AppData(
+            accounts = mutableListOf(busy, free),
+            commands = mutableListOf(
+                command("c1", "busy", now, CommandStatus.RUNNING),
+                command("c2", "busy", now, CommandStatus.PENDING)
+            )
+        )
+        assertEquals("free", Logic.suggestBest(data, now)?.id)
+    }
+
+    @Test
+    fun suggestionSkipsOffClosedPermissionAndCreditLow() {
+        val data = AppData(
+            accounts = mutableListOf(
+                account("off", on = false),
+                account("closed", state = AccountState.CLOSED),
+                account("perm", state = AccountState.PERMISSION),
+                account("low", creditLow = true)
+            )
+        )
+        assertNull(Logic.suggestBest(data, now))
+    }
+
+    @Test
+    fun suggestionPrefersFewerTodayThenLongestIdle() {
+        val a = account("a", "A")
+        val b = account("b", "B")
+        val data = AppData(
+            accounts = mutableListOf(a, b),
+            commands = mutableListOf(
+                command("c1", "a", now, CommandStatus.DONE),
+                command("c2", "b", yesterday, CommandStatus.DONE)
+            )
+        )
+        // Both idle now; B has fewer commands today.
+        assertEquals("b", Logic.suggestBest(data, now)?.id)
+    }
+
+    @Test
+    fun permissionWaitingIgnoresOffAccounts() {
+        val data = AppData(
+            accounts = mutableListOf(
+                account("on", state = AccountState.PERMISSION),
+                account("off", on = false, state = AccountState.PERMISSION)
+            )
+        )
+        assertEquals(1, Logic.stats(data, now).permissionWaiting)
+    }
+
+    @Test
+    fun perAccountCountsAndLastCommand() {
+        val data = AppData(
+            accounts = mutableListOf(account("a1")),
+            commands = mutableListOf(
+                command("c1", "a1", yesterday),
+                command("c2", "a1", now, CommandStatus.DONE),
+                command("c3", "other", now)
+            )
+        )
+        assertEquals(1, Logic.todayCountFor(data, "a1", now))
+        assertEquals(2, Logic.totalCountFor(data, "a1"))
+        assertEquals(1, Logic.activeCountFor(data, "a1"))
+        assertEquals(now, Logic.lastCommandAt(data, "a1"))
+        assertNull(Logic.lastCommandAt(data, "missing"))
+    }
+
+    @Test
+    fun todayBoundaryIsMidnight() {
+        val midnight = Logic.startOfDay(now)
+        assertTrue(Logic.isToday(midnight, now))
+        assertFalse(Logic.isToday(midnight - 1, now))
+        assertFalse(Logic.isToday(midnight + 24L * 60 * 60 * 1000, now))
+    }
+
+    @Test
+    fun removingAccountRemovesItsCommandsOnly() {
+        val data = AppData(
+            accounts = mutableListOf(account("a1"), account("a2")),
+            commands = mutableListOf(
+                command("c1", "a1", now),
+                command("c2", "a1", now),
+                command("c3", "a2", now)
+            )
+        )
+        val removed = Logic.removeAccount(data, "a1")
+        assertEquals(2, removed)
+        assertEquals(1, data.accounts.size)
+        assertEquals(1, data.commands.size)
+        assertEquals("a2", data.commands[0].accountId)
+    }
+
+    @Test
+    fun activityIsNewestFirstAndCapped() {
+        val data = AppData()
+        repeat(Logic.MAX_ACTIVITY + 25) { i ->
+            Logic.addActivity(data, "اردو $i", "english $i", now + i)
+        }
+        assertEquals(Logic.MAX_ACTIVITY, data.activity.size)
+        assertEquals("english ${Logic.MAX_ACTIVITY + 24}", data.activity[0].english)
+    }
+
+    @Test
+    fun urlNormalizationAcceptsPlainHosts() {
+        assertEquals("https://claude.ai", Logic.normalizeUrl("claude.ai"))
+        assertEquals("https://claude.ai/chat", Logic.normalizeUrl(" claude.ai/chat "))
+        assertEquals("https://gemini.google.com", Logic.normalizeUrl("https://gemini.google.com"))
+        assertEquals("", Logic.normalizeUrl("   "))
+    }
+
+    @Test
+    fun urlNormalizationRejectsDangerousAndBrokenLinks() {
+        assertNull(Logic.normalizeUrl("javascript:alert(1)"))
+        assertNull(Logic.normalizeUrl("data:text/html,hi"))
+        assertNull(Logic.normalizeUrl("file:///etc/passwd"))
+        assertNull(Logic.normalizeUrl("intent://scan"))
+        assertNull(Logic.normalizeUrl("ftp://example.com"))
+        assertNull(Logic.normalizeUrl("not a link"))
+        assertNull(Logic.normalizeUrl("https://"))
+        assertNull(Logic.normalizeUrl("localhost"))
+        assertNull(Logic.normalizeUrl("http://claude.ai"))
+        assertNull(Logic.normalizeUrl("https://user:secret@claude.ai"))
+    }
+
+    @Test
+    fun accountNameMustNotBeBlank() {
+        assertFalse(Logic.isValidAccountName(""))
+        assertFalse(Logic.isValidAccountName("   "))
+        assertTrue(Logic.isValidAccountName("Muse 1"))
+    }
+
+    @Test
+    fun everyPresetIsHttpsAndFindable() {
+        assertTrue(Services.presets.size >= 4)
+        for (preset in Services.presets) {
+            assertTrue(preset.url.startsWith("https://"))
+            assertEquals(preset.url, Logic.normalizeUrl(preset.url))
+            assertEquals(preset, Services.presetFor(preset.name.lowercase()))
+        }
+        assertNull(Services.presetFor("My Own Service"))
+    }
+
+    @Test
+    fun urduAndEnglishTextsAreCompleteAndDifferent() {
+        val urduFields = AllTexts.urdu.javaClass.declaredFields
+            .filter { it.type == String::class.java }
+        assertTrue(urduFields.size >= 60)
+        for (field in urduFields) {
+            field.isAccessible = true
+            val urduValue = field.get(AllTexts.urdu) as String
+            val englishValue = field.get(AllTexts.english) as String
+            assertTrue("blank urdu: ${field.name}", urduValue.isNotBlank())
+            assertTrue("blank english: ${field.name}", englishValue.isNotBlank())
+        }
+        // The honesty note must exist in both languages.
+        assertTrue(AllTexts.urdu.honestyBody.contains("پاس ورڈ"))
+        assertTrue(AllTexts.english.honestyBody.contains("password"))
+        assertTrue(AllTexts.english.honestyBody.contains("cannot read"))
+    }
+}

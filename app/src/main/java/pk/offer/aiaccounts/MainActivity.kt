@@ -1,0 +1,1315 @@
+package pk.offer.aiaccounts
+
+import android.app.Activity
+import android.app.AlertDialog
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.content.res.Configuration
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.net.Uri
+import android.os.Bundle
+import android.text.Editable
+import android.text.InputType
+import android.text.TextWatcher
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.widget.ArrayAdapter
+import android.widget.Button
+import android.widget.CheckBox
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.Spinner
+import android.widget.Switch
+import android.widget.TextView
+import android.widget.Toast
+import pk.offer.aiaccounts.core.Account
+import pk.offer.aiaccounts.core.AccountState
+import pk.offer.aiaccounts.core.AllTexts
+import pk.offer.aiaccounts.core.AppData
+import pk.offer.aiaccounts.core.CommandItem
+import pk.offer.aiaccounts.core.CommandStatus
+import pk.offer.aiaccounts.core.Logic
+import pk.offer.aiaccounts.core.Services
+import pk.offer.aiaccounts.core.Store
+import pk.offer.aiaccounts.core.Texts
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+/**
+ * AI Accounts Control — one place for all of babar's AI accounts.
+ *
+ * No hosting, no server, no INTERNET permission in this app at all: opening a
+ * service hands the link to the phone's browser/app, where babar logs in and
+ * approves permission himself. Passwords are never asked for or stored.
+ * Credit is a manual note; the app cannot read a website's quota.
+ */
+class MainActivity : Activity() {
+
+    private enum class Tab { DASHBOARD, COMMANDS, ACTIVITY, SETTINGS }
+    private enum class Filter { ALL, ON, OPEN, PERMISSION, CREDIT_LOW }
+
+    private data class Palette(
+        val bg: Int, val card: Int, val cardEdge: Int, val text: Int, val muted: Int,
+        val accent: Int, val onAccent: Int, val green: Int, val amber: Int, val red: Int,
+        val chipBg: Int
+    )
+
+    private var data = AppData()
+    private var urdu = true
+    private var dark = true
+    private var tab = Tab.DASHBOARD
+    private var filter = Filter.ALL
+    private var commandFilter: CommandStatus? = null
+    private var search = ""
+
+    private lateinit var root: LinearLayout
+    private lateinit var content: LinearLayout
+    private lateinit var bottomBar: LinearLayout
+    private var scrollView: ScrollView? = null
+
+    private val t: Texts get() = if (urdu) AllTexts.urdu else AllTexts.english
+
+    private val pal: Palette
+        get() = if (dark) Palette(
+            bg = Color.parseColor("#0C1210"), card = Color.parseColor("#16201C"),
+            cardEdge = Color.parseColor("#26352E"), text = Color.parseColor("#F2F5F3"),
+            muted = Color.parseColor("#A7B5AE"), accent = Color.parseColor("#1F9D6B"),
+            onAccent = Color.WHITE, green = Color.parseColor("#2FBF7F"),
+            amber = Color.parseColor("#F2B544"), red = Color.parseColor("#F26D6D"),
+            chipBg = Color.parseColor("#22312A")
+        ) else Palette(
+            bg = Color.parseColor("#F4F7F5"), card = Color.WHITE,
+            cardEdge = Color.parseColor("#D8E2DC"), text = Color.parseColor("#14201A"),
+            muted = Color.parseColor("#5A6B62"), accent = Color.parseColor("#0E7A4F"),
+            onAccent = Color.WHITE, green = Color.parseColor("#0E7A4F"),
+            amber = Color.parseColor("#B97A0B"), red = Color.parseColor("#C0392B"),
+            chipBg = Color.parseColor("#E4EDE8")
+        )
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        loadPrefs()
+        if (savedInstanceState != null) {
+            tab = Tab.values().getOrElse(savedInstanceState.getInt("tab", 0)) { Tab.DASHBOARD }
+            filter = Filter.values().getOrElse(savedInstanceState.getInt("filter", 0)) { Filter.ALL }
+            search = savedInstanceState.getString("search", "") ?: ""
+            val cf = savedInstanceState.getInt("commandFilter", -1)
+            commandFilter = if (cf < 0) null else CommandStatus.values().getOrNull(cf)
+        }
+        root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        setContentView(root)
+        render()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putInt("tab", tab.ordinal)
+        outState.putInt("filter", filter.ordinal)
+        outState.putString("search", search)
+        outState.putInt("commandFilter", commandFilter?.ordinal ?: -1)
+    }
+
+    // ---------- storage ----------
+
+    private fun prefs() = getSharedPreferences("ai_accounts_control", Context.MODE_PRIVATE)
+
+    private fun loadPrefs() {
+        val p = prefs()
+        urdu = p.getString("lang", "ur") != "en"
+        dark = if (p.contains("dark")) p.getBoolean("dark", true)
+        else (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+            Configuration.UI_MODE_NIGHT_YES
+        val json = p.getString("data", null)
+        data = if (json.isNullOrBlank()) {
+            AppData()
+        } else {
+            Store.fromJson(json) ?: run {
+                // Never silently lose a corrupt copy: keep it aside for recovery.
+                if (!p.contains("data_corrupt_backup")) {
+                    p.edit().putString("data_corrupt_backup", json).commit()
+                }
+                AppData()
+            }
+        }
+    }
+
+    private fun save() {
+        prefs().edit()
+            .putString("data", Store.toJson(data, System.currentTimeMillis()))
+            .putString("lang", if (urdu) "ur" else "en")
+            .putBoolean("dark", dark)
+            .commit()
+    }
+
+    private fun act(urduLabel: String, englishLabel: String, accountName: String) {
+        Logic.addActivity(
+            data,
+            "$urduLabel: $accountName",
+            "$englishLabel: $accountName",
+            System.currentTimeMillis()
+        )
+    }
+
+    // ---------- small view helpers ----------
+
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+
+    private fun rounded(fill: Int, edge: Int, radiusDp: Int = 14): GradientDrawable =
+        GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dp(radiusDp).toFloat()
+            setColor(fill)
+            setStroke(dp(1), edge)
+        }
+
+    private fun text(
+        value: String, sizeSp: Float = 15f, color: Int = pal.text,
+        bold: Boolean = false, gravity: Int = Gravity.START
+    ): TextView = TextView(this).apply {
+        text = value
+        textSize = sizeSp
+        setTextColor(color)
+        this.gravity = gravity
+        if (bold) setTypeface(typeface, Typeface.BOLD)
+        layoutParams = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        )
+    }
+
+    private fun button(
+        label: String, primary: Boolean = false, danger: Boolean = false,
+        onClick: () -> Unit
+    ): Button = Button(this).apply {
+        text = label
+        textSize = 14f
+        isAllCaps = false
+        minHeight = dp(48)
+        minWidth = 0
+        minimumWidth = 0
+        setPadding(dp(10), dp(6), dp(10), dp(6))
+        when {
+            primary -> {
+                background = rounded(pal.accent, pal.accent)
+                setTextColor(pal.onAccent)
+                setTypeface(typeface, Typeface.BOLD)
+            }
+            danger -> {
+                background = rounded(pal.card, pal.cardEdge)
+                setTextColor(pal.red)
+            }
+            else -> {
+                background = rounded(pal.chipBg, pal.cardEdge)
+                setTextColor(pal.text)
+            }
+        }
+        layoutParams = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        )
+        setOnClickListener { onClick() }
+    }
+
+    /** Dialog theme must follow the app theme, else form text turns invisible. */
+    private fun dialogBuilder(): AlertDialog.Builder = AlertDialog.Builder(
+        this,
+        if (dark) android.R.style.Theme_Material_Dialog
+        else android.R.style.Theme_Material_Light_Dialog
+    )
+
+    private fun row(vararg views: View, weights: Boolean = true): LinearLayout =
+        LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            for (v in views) {
+                val lp = if (weights) LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                else LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                )
+                lp.marginEnd = dp(6)
+                addView(v, lp)
+            }
+            if (childCount > 0) {
+                (getChildAt(childCount - 1).layoutParams as LinearLayout.LayoutParams).marginEnd = 0
+            }
+        }
+
+    private fun card(): LinearLayout = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        background = rounded(pal.card, pal.cardEdge, 16)
+        setPadding(dp(14), dp(12), dp(14), dp(12))
+        val lp = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        )
+        lp.bottomMargin = dp(10)
+        layoutParams = lp
+    }
+
+    private fun chip(label: String, color: Int): TextView = TextView(this).apply {
+        text = label
+        textSize = 12.5f
+        setTextColor(color)
+        setTypeface(typeface, Typeface.BOLD)
+        background = rounded(pal.chipBg, pal.cardEdge, 20)
+        setPadding(dp(10), dp(4), dp(10), dp(4))
+        gravity = Gravity.CENTER
+    }
+
+    private fun spacer(heightDp: Int): View = View(this).apply {
+        layoutParams = LinearLayout.LayoutParams(1, dp(heightDp))
+    }
+
+    private fun toast(message: String) =
+        Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+
+    private fun stateLabel(state: AccountState): String = when (state) {
+        AccountState.OPEN -> t.stateOpen
+        AccountState.CLOSED -> t.stateClosed
+        AccountState.PERMISSION -> t.statePermission
+    }
+
+    private fun stateColor(state: AccountState): Int = when (state) {
+        AccountState.OPEN -> pal.green
+        AccountState.CLOSED -> pal.muted
+        AccountState.PERMISSION -> pal.amber
+    }
+
+    private fun statusLabel(status: CommandStatus): String = when (status) {
+        CommandStatus.PENDING -> t.statusPending
+        CommandStatus.RUNNING -> t.statusRunning
+        CommandStatus.DONE -> t.statusDone
+    }
+
+    private fun formatTime(millis: Long): String {
+        if (millis <= 0L) return t.never
+        val now = System.currentTimeMillis()
+        return if (Logic.isToday(millis, now)) {
+            t.today + " " + SimpleDateFormat("hh:mm a", Locale.US).format(Date(millis))
+        } else {
+            SimpleDateFormat("dd MMM, hh:mm a", Locale.US).format(Date(millis))
+        }
+    }
+
+    // ---------- main layout ----------
+
+    private fun render(resetScroll: Boolean = false) {
+        val keepScrollY = if (resetScroll) 0 else (scrollView?.scrollY ?: 0)
+        root.removeAllViews()
+        root.setBackgroundColor(pal.bg)
+        root.layoutDirection = if (urdu) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
+        window.statusBarColor = pal.bg
+        window.navigationBarColor = pal.bg
+
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(16), dp(14), dp(16), dp(8))
+        }
+        val titles = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        titles.addView(text(t.appName, 20f, pal.text, bold = true))
+        titles.addView(text(t.tagline, 13f, pal.muted))
+        header.addView(
+            titles,
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        )
+        header.addView(button(if (urdu) "EN" else "اردو") {
+            urdu = !urdu; save(); render()
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        })
+        header.addView(spacer(6).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(6), 1)
+        })
+        header.addView(button(if (dark) t.light else t.dark) {
+            dark = !dark; save(); render()
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        })
+        root.addView(header)
+
+        val scroll = ScrollView(this).apply { isFillViewport = true }
+        scrollView = scroll
+        content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(6), dp(16), dp(16))
+        }
+        scroll.addView(content)
+        root.addView(
+            scroll,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+        )
+
+        bottomBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setBackgroundColor(pal.card)
+            setPadding(dp(8), dp(8), dp(8), dp(10))
+        }
+        root.addView(bottomBar)
+        addNavButton(t.dashboard, Tab.DASHBOARD)
+        addNavButton(t.commands, Tab.COMMANDS)
+        addNavButton(t.activity, Tab.ACTIVITY)
+        addNavButton(t.settings, Tab.SETTINGS)
+
+        when (tab) {
+            Tab.DASHBOARD -> renderDashboard()
+            Tab.COMMANDS -> renderCommands()
+            Tab.ACTIVITY -> renderActivity()
+            Tab.SETTINGS -> renderSettings()
+        }
+        if (keepScrollY > 0) {
+            scroll.post { scroll.scrollTo(0, keepScrollY) }
+        }
+    }
+
+    private fun addNavButton(label: String, target: Tab) {
+        val selected = tab == target
+        val b = Button(this).apply {
+            text = label
+            textSize = 13.5f
+            isAllCaps = false
+            minHeight = dp(52)
+            minWidth = 0
+            minimumWidth = 0
+            setPadding(dp(2), dp(4), dp(2), dp(4))
+            background = rounded(if (selected) pal.accent else pal.card, pal.cardEdge)
+            setTextColor(if (selected) pal.onAccent else pal.text)
+            if (selected) setTypeface(typeface, Typeface.BOLD)
+            setOnClickListener { tab = target; render(resetScroll = true) }
+        }
+        val lp = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        lp.marginEnd = dp(6)
+        bottomBar.addView(b, lp)
+    }
+
+    // ---------- dashboard ----------
+
+    private fun statBox(value: Int, label: String, color: Int): LinearLayout {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            background = rounded(pal.card, pal.cardEdge, 16)
+            setPadding(dp(6), dp(12), dp(6), dp(12))
+        }
+        box.addView(text(value.toString(), 26f, color, bold = true, gravity = Gravity.CENTER))
+        box.addView(text(label, 12.5f, pal.muted, gravity = Gravity.CENTER))
+        return box
+    }
+
+    private fun renderDashboard() {
+        val now = System.currentTimeMillis()
+        val stats = Logic.stats(data, now)
+
+        content.addView(
+            row(
+                statBox(stats.totalAccounts, t.totalAccounts, pal.text),
+                statBox(stats.onAccounts, t.onAccounts, pal.green),
+                statBox(stats.openAccounts, t.openAccounts, pal.green)
+            )
+        )
+        content.addView(spacer(8))
+        content.addView(
+            row(
+                statBox(stats.permissionWaiting, t.permissionWaiting, pal.amber),
+                statBox(stats.todayCommands, t.todayCommands, pal.text),
+                statBox(stats.creditLowAccounts, t.creditLowCount, pal.red)
+            )
+        )
+        content.addView(spacer(8))
+        content.addView(
+            text(
+                t.activeCommands + ": " + stats.activeCommands +
+                    "   ·   " + t.doneToday + ": " + stats.doneToday,
+                13.5f, pal.muted, gravity = Gravity.CENTER
+            )
+        )
+        content.addView(spacer(12))
+
+        // Best free account, from babar's own manual state only.
+        val bestCard = card()
+        bestCard.addView(text(t.bestAccountTitle, 16f, pal.text, bold = true))
+        val best = Logic.suggestBest(data, now)
+        if (best == null) {
+            bestCard.addView(spacer(4))
+            bestCard.addView(text(t.noBestAccount, 14f, pal.muted))
+        } else {
+            bestCard.addView(spacer(4))
+            bestCard.addView(
+                text(
+                    best.name + if (best.service.isNotBlank()) "  ·  " + best.service else "",
+                    18f, pal.green, bold = true
+                )
+            )
+            bestCard.addView(text(t.bestAccountWhy, 13f, pal.muted))
+            bestCard.addView(spacer(8))
+            bestCard.addView(row(
+                button(t.giveCommand, primary = true) { showCommandDialog(best) },
+                button(t.openService) { openAccount(best) }
+            ))
+        }
+        content.addView(bestCard)
+
+        content.addView(row(
+            button("+ " + t.addAccount, primary = true) { showAccountDialog(null, null) },
+            button("+ " + t.addCommand) {
+                if (data.accounts.isEmpty()) toast(t.noAccountsTitle) else showCommandDialog(null)
+            }
+        ))
+        content.addView(spacer(12))
+
+        if (data.accounts.isEmpty()) {
+            val empty = card()
+            empty.addView(text(t.noAccountsTitle, 17f, pal.text, bold = true))
+            empty.addView(spacer(4))
+            empty.addView(text(t.noAccountsBody, 14f, pal.muted))
+            empty.addView(spacer(10))
+            empty.addView(text(t.quickAdd, 14f, pal.text, bold = true))
+            empty.addView(spacer(6))
+            val presets = Services.presets.take(4)
+            empty.addView(row(
+                button(presets[0].name) { showAccountDialog(null, presets[0].name) },
+                button(presets[1].name) { showAccountDialog(null, presets[1].name) }
+            ))
+            empty.addView(spacer(6))
+            empty.addView(row(
+                button(presets[2].name) { showAccountDialog(null, presets[2].name) },
+                button(presets[3].name) { showAccountDialog(null, presets[3].name) }
+            ))
+            content.addView(empty)
+        } else {
+            val searchBox = EditText(this).apply {
+                hint = t.searchHint
+                setText(search)
+                setSelection(search.length)
+                textSize = 15f
+                setTextColor(pal.text)
+                setHintTextColor(pal.muted)
+                background = rounded(pal.card, pal.cardEdge)
+                setPadding(dp(14), dp(12), dp(14), dp(12))
+                inputType = InputType.TYPE_CLASS_TEXT
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                )
+            }
+            content.addView(searchBox)
+            content.addView(spacer(8))
+
+            val filterRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            content.addView(filterRow)
+            fun addFilter(label: String, value: Filter) {
+                val selected = filter == value
+                val b = Button(this).apply {
+                    text = label
+                    textSize = 13f
+                    isAllCaps = false
+                    minHeight = dp(44)
+                    background = rounded(if (selected) pal.accent else pal.chipBg, pal.cardEdge, 20)
+                    setTextColor(if (selected) pal.onAccent else pal.text)
+                    setOnClickListener { filter = value; render() }
+                }
+                val lp = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                lp.marginEnd = dp(5)
+                filterRow.addView(b, lp)
+            }
+            addFilter(t.filterAll, Filter.ALL)
+            addFilter(t.filterOn, Filter.ON)
+            addFilter(t.filterOpen, Filter.OPEN)
+            addFilter(t.filterPermission, Filter.PERMISSION)
+            addFilter(t.filterCreditLow, Filter.CREDIT_LOW)
+            content.addView(spacer(10))
+
+            val listBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            content.addView(listBox)
+            fun fillList() {
+                listBox.removeAllViews()
+                val shown = data.accounts.filter { account ->
+                    val matchesFilter = when (filter) {
+                        Filter.ALL -> true
+                        Filter.ON -> account.isOn
+                        Filter.OPEN -> account.isOn && account.state == AccountState.OPEN
+                        Filter.PERMISSION -> account.state == AccountState.PERMISSION
+                        Filter.CREDIT_LOW -> account.creditLow
+                    }
+                    val q = search.trim().lowercase()
+                    val matchesSearch = q.isEmpty() ||
+                        account.name.lowercase().contains(q) ||
+                        account.service.lowercase().contains(q)
+                    matchesFilter && matchesSearch
+                }.sortedWith(
+                    compareByDescending<Account> { it.isOn }
+                        .thenBy {
+                            when (it.state) {
+                                AccountState.OPEN -> 0
+                                AccountState.PERMISSION -> 1
+                                AccountState.CLOSED -> 2
+                            }
+                        }
+                        .thenBy { it.name.lowercase() }
+                )
+                if (shown.isEmpty()) {
+                    listBox.addView(text(t.noMatch, 14f, pal.muted))
+                } else {
+                    for (account in shown) listBox.addView(accountCard(account))
+                }
+            }
+            fillList()
+            searchBox.addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                override fun afterTextChanged(s: Editable?) {
+                    search = s?.toString() ?: ""
+                    fillList()
+                }
+            })
+        }
+
+        content.addView(spacer(6))
+        content.addView(text(t.recentActivity, 16f, pal.text, bold = true))
+        content.addView(spacer(6))
+        if (data.activity.isEmpty()) {
+            content.addView(text(t.noActivity, 14f, pal.muted))
+        } else {
+            val recent = card()
+            for (item in data.activity.take(5)) {
+                recent.addView(text(if (urdu) item.urdu else item.english, 14f, pal.text))
+                recent.addView(text(formatTime(item.at), 12f, pal.muted))
+                recent.addView(spacer(6))
+            }
+            content.addView(recent)
+        }
+    }
+
+    private fun accountCard(account: Account): LinearLayout {
+        val now = System.currentTimeMillis()
+        val card = card()
+
+        val titleRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val titleBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        titleBox.addView(text(account.name, 17f, pal.text, bold = true))
+        if (account.service.isNotBlank()) {
+            titleBox.addView(text(account.service, 13f, pal.muted))
+        }
+        titleRow.addView(
+            titleBox,
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        )
+        val toggle = Switch(this).apply {
+            isChecked = account.isOn
+            text = if (account.isOn) t.on else t.off
+            textSize = 13f
+            setTextColor(if (account.isOn) pal.green else pal.muted)
+        }
+        toggle.setOnCheckedChangeListener { _, checked ->
+            account.isOn = checked
+            act(
+                AllTexts.urdu.actOnOff + " (" + (if (checked) AllTexts.urdu.on else AllTexts.urdu.off) + ")",
+                AllTexts.english.actOnOff + " (" + (if (checked) AllTexts.english.on else AllTexts.english.off) + ")",
+                account.name
+            )
+            save(); render()
+        }
+        titleRow.addView(toggle)
+        card.addView(titleRow)
+        card.addView(spacer(6))
+
+        val chipRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        chipRow.addView(chip(stateLabel(account.state), stateColor(account.state)))
+        if (account.creditLow) {
+            chipRow.addView(spacer(6).apply {
+                layoutParams = LinearLayout.LayoutParams(dp(6), 1)
+            })
+            chipRow.addView(chip(t.creditLowBadge, pal.red))
+        }
+        card.addView(chipRow)
+        card.addView(spacer(6))
+
+        val last = Logic.lastCommandAt(data, account.id)
+        card.addView(
+            text(
+                t.todayCommands + ": " + Logic.todayCountFor(data, account.id, now) +
+                    "   ·   " + t.total + ": " + Logic.totalCountFor(data, account.id) +
+                    "   ·   " + t.activeCommands + ": " + Logic.activeCountFor(data, account.id),
+                13.5f, pal.muted
+            )
+        )
+        card.addView(
+            text(
+                t.lastCommand + ": " + if (last == null) t.never else formatTime(last),
+                13.5f, pal.muted
+            )
+        )
+        if (account.creditNote.isNotBlank()) {
+            card.addView(spacer(4))
+            card.addView(text(t.creditNoteLabel + ": " + account.creditNote, 13.5f, pal.amber))
+        }
+        card.addView(spacer(10))
+        card.addView(row(
+            button(t.openService, primary = true) { openAccount(account) },
+            button(t.command) { showCommandDialog(account) },
+            button(t.changeState) { showStateDialog(account) }
+        ))
+        card.addView(spacer(6))
+        card.addView(row(
+            button(t.edit) { showAccountDialog(account, null) },
+            button(if (account.creditLow) t.creditOkMark else t.creditLowMark, danger = account.creditLow) {
+                account.creditLow = !account.creditLow
+                act(AllTexts.urdu.actCreditLow, AllTexts.english.actCreditLow, account.name)
+                save(); render()
+            },
+            button(t.delete, danger = true) { confirmDeleteAccount(account) }
+        ))
+        return card
+    }
+
+    private fun openAccount(account: Account) {
+        val url = Logic.normalizeUrl(account.url)
+        if (url.isNullOrEmpty()) {
+            toast(t.noLink)
+            return
+        }
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+            act(AllTexts.urdu.actOpened, AllTexts.english.actOpened, account.name)
+            save()
+            toast(t.openedNote)
+        } catch (e: Exception) {
+            toast(t.cannotOpen)
+        }
+    }
+
+    private fun showStateDialog(account: Account) {
+        val states = listOf(AccountState.OPEN, AccountState.PERMISSION, AccountState.CLOSED)
+        val labels = states.map { stateLabel(it) }.toTypedArray()
+        dialogBuilder()
+            .setTitle(account.name + " — " + t.state)
+            .setSingleChoiceItems(labels, states.indexOf(account.state)) { dialog, which ->
+                dialog.dismiss()
+                account.state = states[which]
+                act(
+                    AllTexts.urdu.actStateChanged + " (" +
+                        (when (account.state) {
+                            AccountState.OPEN -> AllTexts.urdu.stateOpen
+                            AccountState.CLOSED -> AllTexts.urdu.stateClosed
+                            AccountState.PERMISSION -> AllTexts.urdu.statePermission
+                        }) + ")",
+                    AllTexts.english.actStateChanged + " (" +
+                        (when (account.state) {
+                            AccountState.OPEN -> AllTexts.english.stateOpen
+                            AccountState.CLOSED -> AllTexts.english.stateClosed
+                            AccountState.PERMISSION -> AllTexts.english.statePermission
+                        }) + ")",
+                    account.name
+                )
+                save(); render()
+            }
+            .setNegativeButton(t.cancel, null)
+            .show()
+    }
+
+    private fun confirmDeleteAccount(account: Account) {
+        dialogBuilder()
+            .setTitle(t.deleteAccountTitle)
+            .setMessage(account.name + "\n" + t.deleteAccountBody)
+            .setPositiveButton(t.delete) { _, _ ->
+                Logic.removeAccount(data, account.id)
+                act(AllTexts.urdu.actAccountDeleted, AllTexts.english.actAccountDeleted, account.name)
+                save(); render()
+                toast(t.accountDeleted)
+            }
+            .setNegativeButton(t.cancel, null)
+            .show()
+    }
+
+    // ---------- account form ----------
+
+    private fun formField(label: String, hint: String, value: String, multi: Boolean = false): Pair<LinearLayout, EditText> {
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        box.addView(text(label, 14f, pal.text, bold = true))
+        val field = EditText(this).apply {
+            this.hint = hint
+            setText(value)
+            textSize = 15f
+            setTextColor(pal.text)
+            setHintTextColor(pal.muted)
+            background = rounded(pal.card, pal.cardEdge)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            inputType = if (multi) {
+                InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+            } else {
+                InputType.TYPE_CLASS_TEXT
+            }
+            if (multi) minLines = 3
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        }
+        box.addView(field)
+        box.addView(spacer(10))
+        return Pair(box, field)
+    }
+
+    private fun spinnerOf(labels: List<String>, selected: Int): Spinner {
+        val spinner = Spinner(this)
+        val adapter = ArrayAdapter(this, android.R.layout.simple_spinner_item, labels)
+        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
+        spinner.adapter = adapter
+        if (selected in labels.indices) spinner.setSelection(selected)
+        spinner.background = rounded(pal.card, pal.cardEdge)
+        spinner.setPadding(dp(8), dp(8), dp(8), dp(8))
+        spinner.layoutParams = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        )
+        return spinner
+    }
+
+    private fun showAccountDialog(existing: Account?, presetService: String?) {
+        val form = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(14), dp(18), dp(6))
+            setBackgroundColor(pal.bg)
+            layoutDirection = if (urdu) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
+        }
+
+        val startService = existing?.service ?: presetService ?: Services.presets[0].name
+        val presetNames = Services.presets.map { it.name } + t.customService
+        val startIndex = Services.presets.indexOfFirst {
+            it.name.equals(startService, ignoreCase = true)
+        }.let { if (it >= 0) it else presetNames.size - 1 }
+
+        val (nameBox, nameField) = formField(
+            t.accountName, t.accountNameHint,
+            existing?.name ?: if (presetService != null) "$presetService 1" else ""
+        )
+        form.addView(nameBox)
+
+        form.addView(text(t.service, 14f, pal.text, bold = true))
+        val serviceSpinner = spinnerOf(presetNames, startIndex)
+        form.addView(serviceSpinner)
+        form.addView(spacer(10))
+
+        val (customBox, customField) = formField(
+            t.customService, t.customServiceHint,
+            if (startIndex == presetNames.size - 1) startService else ""
+        )
+        customBox.visibility =
+            if (startIndex == presetNames.size - 1) View.VISIBLE else View.GONE
+        form.addView(customBox)
+
+        val startUrl = existing?.url ?: Services.presetFor(startService)?.url ?: ""
+        val (urlBox, urlField) = formField(t.serviceLink, t.serviceLinkHint, startUrl)
+        urlField.textDirection = View.TEXT_DIRECTION_LTR
+        form.addView(urlBox)
+
+        var firstCallback = true
+        serviceSpinner.onItemSelectedListener =
+            object : android.widget.AdapterView.OnItemSelectedListener {
+                override fun onItemSelected(
+                    parent: android.widget.AdapterView<*>?, view: View?, pos: Int, id: Long
+                ) {
+                    // Android fires this once on layout; ignore it so an edit
+                    // never silently refills a link babar left empty.
+                    if (firstCallback) {
+                        firstCallback = false
+                        return
+                    }
+                    customBox.visibility =
+                        if (pos >= Services.presets.size) View.VISIBLE else View.GONE
+                    if (pos < Services.presets.size) {
+                        val preset = Services.presets[pos]
+                        val current = urlField.text.toString().trim()
+                        val isPresetUrl = Services.presets.any { it.url == current }
+                        if (current.isEmpty() || isPresetUrl) urlField.setText(preset.url)
+                        val currentName = nameField.text.toString().trim()
+                        val isAutoName = currentName.isBlank() ||
+                            Services.presets.any { currentName == it.name + " 1" }
+                        if (isAutoName) nameField.setText(preset.name + " 1")
+                    }
+                }
+
+                override fun onNothingSelected(parent: android.widget.AdapterView<*>?) {}
+            }
+
+        val (creditBox, creditField) = formField(
+            t.creditNoteLabel, t.creditNoteHint, existing?.creditNote ?: "", multi = true
+        )
+        form.addView(creditBox)
+
+        val creditLowCheck = CheckBox(this).apply {
+            text = t.creditLowCheck
+            textSize = 14f
+            setTextColor(pal.text)
+            isChecked = existing?.creditLow ?: false
+        }
+        form.addView(creditLowCheck)
+        val onCheck = CheckBox(this).apply {
+            text = t.accountOnCheck
+            textSize = 14f
+            setTextColor(pal.text)
+            isChecked = existing?.isOn ?: true
+        }
+        form.addView(onCheck)
+        form.addView(spacer(8))
+
+        form.addView(text(t.state, 14f, pal.text, bold = true))
+        val states = listOf(AccountState.OPEN, AccountState.PERMISSION, AccountState.CLOSED)
+        val stateSpinner = spinnerOf(
+            states.map { stateLabel(it) },
+            states.indexOf(existing?.state ?: AccountState.CLOSED)
+        )
+        form.addView(stateSpinner)
+
+        val scroll = ScrollView(this).apply { addView(form) }
+        val dialog = dialogBuilder()
+            .setTitle(if (existing == null) t.addAccount else t.edit + " — " + existing.name)
+            .setView(scroll)
+            .setPositiveButton(t.save, null)
+            .setNegativeButton(t.cancel, null)
+            .create()
+        dialog.show()
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            val name = nameField.text.toString().trim()
+            if (!Logic.isValidAccountName(name)) {
+                toast(t.nameRequired)
+                return@setOnClickListener
+            }
+            val url = Logic.normalizeUrl(urlField.text.toString())
+            if (url == null) {
+                toast(t.linkInvalid)
+                return@setOnClickListener
+            }
+            val chosen = serviceSpinner.selectedItemPosition
+            val service = if (chosen < Services.presets.size) {
+                Services.presets[chosen].name
+            } else {
+                customField.text.toString().trim()
+            }
+            if (service.isEmpty()) {
+                toast(t.customRequired)
+                return@setOnClickListener
+            }
+            val state = states[stateSpinner.selectedItemPosition]
+            if (existing == null) {
+                val account = Account(
+                    id = Logic.newId(), name = name, service = service, url = url,
+                    isOn = onCheck.isChecked, state = state,
+                    creditNote = creditField.text.toString().trim(),
+                    creditLow = creditLowCheck.isChecked,
+                    createdAt = System.currentTimeMillis()
+                )
+                data.accounts.add(account)
+                act(AllTexts.urdu.actAccountAdded, AllTexts.english.actAccountAdded, name)
+            } else {
+                existing.name = name
+                existing.service = service
+                existing.url = url
+                existing.isOn = onCheck.isChecked
+                existing.state = state
+                existing.creditNote = creditField.text.toString().trim()
+                existing.creditLow = creditLowCheck.isChecked
+                act(AllTexts.urdu.actAccountEdited, AllTexts.english.actAccountEdited, name)
+            }
+            save()
+            dialog.dismiss()
+            render()
+            toast(t.accountSaved)
+        }
+    }
+
+    // ---------- command form ----------
+
+    private fun showCommandDialog(fixedAccount: Account?) {
+        if (data.accounts.isEmpty()) {
+            toast(t.noAccountsTitle)
+            return
+        }
+        val form = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(14), dp(18), dp(6))
+            setBackgroundColor(pal.bg)
+            layoutDirection = if (urdu) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
+        }
+        val ordered = data.accounts.sortedWith(
+            compareByDescending<Account> { it.isOn }.thenBy { it.name.lowercase() }
+        )
+        var accountSpinner: Spinner? = null
+        if (fixedAccount == null) {
+            form.addView(text(t.chooseAccount, 14f, pal.text, bold = true))
+            val best = Logic.suggestBest(data, System.currentTimeMillis())
+            val labels = ordered.map { account ->
+                account.name +
+                    (if (account.service.isNotBlank()) " · " + account.service else "") +
+                    (if (best != null && account.id == best.id) "  ★" else "")
+            }
+            val start = if (best == null) 0 else ordered.indexOfFirst { it.id == best.id }
+            accountSpinner = spinnerOf(labels, if (start >= 0) start else 0)
+            form.addView(accountSpinner)
+            form.addView(spacer(10))
+        } else {
+            form.addView(text(fixedAccount.name, 16f, pal.text, bold = true))
+            form.addView(spacer(8))
+        }
+        val (textBox, textField) = formField(t.commandText, t.commandHint, "", multi = true)
+        form.addView(textBox)
+
+        val dialog = dialogBuilder()
+            .setTitle(t.addCommand)
+            .setView(ScrollView(this).apply { addView(form) })
+            .setPositiveButton(t.save, null)
+            .setNegativeButton(t.cancel, null)
+            .create()
+        dialog.show()
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            val commandText = textField.text.toString().trim()
+            if (commandText.isEmpty()) {
+                toast(t.commandRequired)
+                return@setOnClickListener
+            }
+            val account = fixedAccount ?: ordered[accountSpinner!!.selectedItemPosition]
+            val now = System.currentTimeMillis()
+            data.commands.add(
+                CommandItem(
+                    id = Logic.newId(), accountId = account.id, text = commandText,
+                    status = CommandStatus.PENDING, createdAt = now, updatedAt = now
+                )
+            )
+            act(AllTexts.urdu.actCommandAdded, AllTexts.english.actCommandAdded, account.name)
+            save()
+            dialog.dismiss()
+            render()
+            toast(t.commandSaved)
+        }
+    }
+
+    // ---------- commands tab ----------
+
+    private fun renderCommands() {
+        content.addView(button("+ " + t.addCommand, primary = true) {
+            if (data.accounts.isEmpty()) toast(t.noAccountsTitle) else showCommandDialog(null)
+        })
+        content.addView(spacer(10))
+
+        val filterRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        content.addView(filterRow)
+        fun addFilter(label: String, value: CommandStatus?) {
+            val selected = commandFilter == value
+            val b = Button(this).apply {
+                text = label
+                textSize = 12.5f
+                isAllCaps = false
+                minHeight = dp(48)
+                minWidth = 0
+                minimumWidth = 0
+                setPadding(dp(2), dp(4), dp(2), dp(4))
+                background = rounded(if (selected) pal.accent else pal.chipBg, pal.cardEdge, 20)
+                setTextColor(if (selected) pal.onAccent else pal.text)
+                setOnClickListener { commandFilter = value; render() }
+            }
+            val lp = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            lp.marginEnd = dp(5)
+            filterRow.addView(b, lp)
+        }
+        addFilter(t.filterAll, null)
+        addFilter(t.statusPending, CommandStatus.PENDING)
+        addFilter(t.statusRunning, CommandStatus.RUNNING)
+        addFilter(t.statusDone, CommandStatus.DONE)
+        content.addView(spacer(10))
+
+        val shown = data.commands
+            .filter { commandFilter == null || it.status == commandFilter }
+            .sortedWith(
+                compareBy<CommandItem> { it.status.ordinal }
+                    .thenByDescending { it.createdAt }
+            )
+        if (shown.isEmpty()) {
+            content.addView(text(t.noCommands, 14f, pal.muted))
+            return
+        }
+        for (command in shown) {
+            val account = data.accountById(command.accountId)
+            val card = card()
+            card.addView(text(command.text, 15.5f, pal.text))
+            card.addView(spacer(4))
+            val meta = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            meta.addView(
+                chip(
+                    statusLabel(command.status),
+                    when (command.status) {
+                        CommandStatus.PENDING -> pal.amber
+                        CommandStatus.RUNNING -> pal.green
+                        CommandStatus.DONE -> pal.muted
+                    }
+                )
+            )
+            meta.addView(spacer(6).apply { layoutParams = LinearLayout.LayoutParams(dp(6), 1) })
+            meta.addView(
+                text(
+                    (account?.name ?: "—") + "  ·  " + formatTime(command.createdAt),
+                    13f, pal.muted
+                ).apply {
+                    layoutParams = LinearLayout.LayoutParams(
+                        0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+                    )
+                }
+            )
+            card.addView(meta)
+            card.addView(spacer(10))
+            val nextAction = when (command.status) {
+                CommandStatus.PENDING -> t.start
+                CommandStatus.RUNNING -> t.markDone
+                CommandStatus.DONE -> t.reopen
+            }
+            card.addView(row(
+                button(t.copy) { copyText(command.text) },
+                button(nextAction, primary = command.status != CommandStatus.DONE) {
+                    command.status = when (command.status) {
+                        CommandStatus.PENDING -> CommandStatus.RUNNING
+                        CommandStatus.RUNNING -> CommandStatus.DONE
+                        CommandStatus.DONE -> CommandStatus.PENDING
+                    }
+                    command.updatedAt = System.currentTimeMillis()
+                    val accountName = account?.name ?: "—"
+                    when (command.status) {
+                        CommandStatus.RUNNING -> act(
+                            AllTexts.urdu.actCommandStarted,
+                            AllTexts.english.actCommandStarted, accountName
+                        )
+                        CommandStatus.DONE -> act(
+                            AllTexts.urdu.actCommandDone,
+                            AllTexts.english.actCommandDone, accountName
+                        )
+                        CommandStatus.PENDING -> {}
+                    }
+                    save(); render()
+                },
+                button(t.delete, danger = true) {
+                    dialogBuilder()
+                        .setTitle(t.deleteCommandTitle)
+                        .setMessage(command.text)
+                        .setPositiveButton(t.delete) { _, _ ->
+                            data.commands.removeAll { it.id == command.id }
+                            save(); render()
+                            toast(t.deleted)
+                        }
+                        .setNegativeButton(t.cancel, null)
+                        .show()
+                }
+            ))
+            if (account != null) {
+                card.addView(spacer(6))
+                card.addView(button(t.openService + " — " + account.name) { openAccount(account) })
+            }
+            content.addView(card)
+        }
+    }
+
+    private fun copyText(value: String) {
+        val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        clipboard.setPrimaryClip(ClipData.newPlainText("command", value))
+        toast(t.copied)
+    }
+
+    // ---------- activity tab ----------
+
+    private fun renderActivity() {
+        if (data.activity.isEmpty()) {
+            content.addView(text(t.noActivity, 14f, pal.muted))
+            return
+        }
+        val card = card()
+        for (item in data.activity) {
+            card.addView(text(if (urdu) item.urdu else item.english, 14.5f, pal.text))
+            card.addView(text(formatTime(item.at), 12f, pal.muted))
+            card.addView(spacer(8))
+        }
+        content.addView(card)
+        content.addView(button(t.clearActivity, danger = true) {
+            dialogBuilder()
+                .setTitle(t.clearActivity)
+                .setPositiveButton(t.delete) { _, _ ->
+                    data.activity.clear()
+                    save(); render()
+                }
+                .setNegativeButton(t.cancel, null)
+                .show()
+        })
+    }
+
+    // ---------- settings / backup ----------
+
+    private fun renderSettings() {
+        val langCard = card()
+        langCard.addView(text(t.language, 16f, pal.text, bold = true))
+        langCard.addView(spacer(8))
+        langCard.addView(row(
+            button("اردو", primary = urdu) { urdu = true; save(); render() },
+            button("English", primary = !urdu) { urdu = false; save(); render() }
+        ))
+        langCard.addView(spacer(12))
+        langCard.addView(text(t.theme, 16f, pal.text, bold = true))
+        langCard.addView(spacer(8))
+        langCard.addView(row(
+            button(t.dark, primary = dark) { dark = true; save(); render() },
+            button(t.light, primary = !dark) { dark = false; save(); render() }
+        ))
+        content.addView(langCard)
+
+        val backupCard = card()
+        backupCard.addView(text(t.backupTitle, 16f, pal.text, bold = true))
+        backupCard.addView(spacer(4))
+        backupCard.addView(text(t.backupBody, 13.5f, pal.muted))
+        backupCard.addView(spacer(10))
+        backupCard.addView(button(t.exportShare, primary = true) { shareBackup() })
+        backupCard.addView(spacer(6))
+        backupCard.addView(button(t.exportFile) { exportToFile() })
+        backupCard.addView(spacer(6))
+        backupCard.addView(button(t.importFile) { importFromFile() })
+        content.addView(backupCard)
+
+        val honesty = card()
+        honesty.addView(text(t.honestyTitle, 16f, pal.amber, bold = true))
+        honesty.addView(spacer(4))
+        honesty.addView(text(t.honestyBody, 14f, pal.text))
+        content.addView(honesty)
+
+        val about = card()
+        val stats = Logic.stats(data, System.currentTimeMillis())
+        about.addView(text(t.appName, 16f, pal.text, bold = true))
+        about.addView(
+            text(
+                t.versionLabel + " 1.0  ·  " + t.totalAccounts + ": " + stats.totalAccounts +
+                    "  ·  " + t.commands + ": " + data.commands.size,
+                13.5f, pal.muted
+            )
+        )
+        content.addView(about)
+
+        content.addView(button(t.deleteAll, danger = true) {
+            dialogBuilder()
+                .setTitle(t.deleteAllTitle)
+                .setMessage(t.deleteAllBody)
+                .setPositiveButton(t.delete) { _, _ ->
+                    data = AppData()
+                    search = ""
+                    filter = Filter.ALL
+                    commandFilter = null
+                    save(); render()
+                    toast(t.deleted)
+                }
+                .setNegativeButton(t.cancel, null)
+                .show()
+        })
+    }
+
+    private fun backupJson(): String = Store.toJson(data, System.currentTimeMillis())
+
+    private fun shareBackup() {
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, "ai-accounts-control-backup.json")
+            putExtra(Intent.EXTRA_TEXT, backupJson())
+        }
+        try {
+            startActivity(Intent.createChooser(intent, t.exportShare))
+        } catch (e: Exception) {
+            toast(t.cannotOpen)
+        }
+    }
+
+    private fun exportToFile() {
+        val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "application/json"
+            putExtra(Intent.EXTRA_TITLE, "ai-accounts-control-backup.json")
+        }
+        try {
+            startActivityForResult(intent, REQUEST_EXPORT)
+        } catch (e: Exception) {
+            toast(t.cannotOpen)
+        }
+    }
+
+    private fun importFromFile() {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+        }
+        try {
+            startActivityForResult(intent, REQUEST_IMPORT)
+        } catch (e: Exception) {
+            toast(t.cannotOpen)
+        }
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, result: Intent?) {
+        super.onActivityResult(requestCode, resultCode, result)
+        if (resultCode != RESULT_OK) return
+        val uri = result?.data ?: return
+        when (requestCode) {
+            REQUEST_EXPORT -> {
+                try {
+                    val stream = contentResolver.openOutputStream(uri)
+                    if (stream == null) {
+                        toast(t.cannotOpen)
+                    } else {
+                        stream.use { out ->
+                            out.write(backupJson().toByteArray(Charsets.UTF_8))
+                        }
+                        toast(t.exportDone)
+                    }
+                } catch (e: Exception) {
+                    toast(t.cannotOpen)
+                }
+            }
+            REQUEST_IMPORT -> {
+                val text = try {
+                    contentResolver.openInputStream(uri)?.use { input ->
+                        input.readBytes().toString(Charsets.UTF_8)
+                    }
+                } catch (e: Exception) {
+                    null
+                }
+                val parsed = if (text.isNullOrBlank()) null else Store.fromJson(text)
+                if (parsed == null) {
+                    toast(t.importInvalid)
+                    return
+                }
+                dialogBuilder()
+                    .setTitle(t.importTitle)
+                    .setMessage(
+                        t.importBody + "\n" + t.totalAccounts + ": " + parsed.accounts.size +
+                            "  ·  " + t.commands + ": " + parsed.commands.size
+                    )
+                    .setPositiveButton(t.importFile) { _, _ ->
+                        data = parsed
+                        search = ""
+                        filter = Filter.ALL
+                        commandFilter = null
+                        act(AllTexts.urdu.actImported, AllTexts.english.actImported, t.appName)
+                        save(); render()
+                        toast(t.importDone)
+                    }
+                    .setNegativeButton(t.cancel, null)
+                    .show()
+            }
+        }
+    }
+
+    companion object {
+        private const val REQUEST_EXPORT = 1001
+        private const val REQUEST_IMPORT = 1002
+    }
+}

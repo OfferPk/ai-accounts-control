@@ -1,6 +1,6 @@
 # AI Accounts Control — اے آئی اکاؤنٹس کنٹرول
 
-سارے اے آئی اکاؤنٹ ایک جگہ، جیسے کئی ذہن ایک ساتھ کام کر رہے ہوں۔
+سارے اے آئی اکاؤنٹس ایک جگہ، جیسے کئی ذہن ایک ساتھ کام کر رہے ہوں۔
 All your AI accounts in one place, like many minds working together.
 
 Android app for keeping track of many AI service accounts (Muse, Gemini,
