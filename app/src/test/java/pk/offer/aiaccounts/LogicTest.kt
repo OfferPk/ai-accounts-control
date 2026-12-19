@@ -223,6 +223,34 @@ class LogicTest {
     }
 
     @Test
+    fun creditResetMarkClearsItselfAfterTheTime() {
+        val low = account("low", creditLow = true)
+        // No time set: stays low until babar unmarks it.
+        assertTrue(Logic.isCreditLow(low, now))
+        assertNull(Logic.creditMinutesLeft(low, now))
+        // Time in the future: low, with minutes left, skipped by suggestion.
+        low.creditResetAt = now + 90L * 60 * 1000
+        assertTrue(Logic.isCreditLow(low, now))
+        assertEquals(90L, Logic.creditMinutesLeft(low, now))
+        assertNull(Logic.suggestBest(AppData(accounts = mutableListOf(low)), now))
+        // Time passed: mark clears itself everywhere.
+        val later = now + 91L * 60 * 1000
+        assertFalse(Logic.isCreditLow(low, later))
+        assertNull(Logic.creditMinutesLeft(low, later))
+        assertEquals(0, Logic.stats(AppData(accounts = mutableListOf(low)), later).creditLowAccounts)
+        assertEquals("low", Logic.suggestBest(AppData(accounts = mutableListOf(low)), later)?.id)
+    }
+
+    @Test
+    fun creditResetTimesAreTonightAndTomorrowMorning() {
+        val tonight = Logic.tonightResetAt(now)
+        assertEquals(Logic.startOfDay(now) + 24L * 60 * 60 * 1000, tonight)
+        assertTrue(tonight > now)
+        val tomorrow = Logic.tomorrowMorningResetAt(now)
+        assertEquals(tonight + 9L * 60 * 60 * 1000, tomorrow)
+    }
+
+    @Test
     fun urduAndEnglishTextsAreCompleteAndDifferent() {
         val urduFields = AllTexts.urdu.javaClass.declaredFields
             .filter { it.type == String::class.java }

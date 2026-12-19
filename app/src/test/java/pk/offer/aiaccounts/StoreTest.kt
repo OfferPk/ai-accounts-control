@@ -24,7 +24,7 @@ class StoreTest {
                 ),
                 Account(
                     "a2", "Gemini گھر والا", "Gemini", "https://gemini.google.com", false,
-                    AccountState.PERMISSION, "", true, 2000L
+                    AccountState.PERMISSION, "", true, 2000L, creditResetAt = 123456789L
                 )
             ),
             commands = mutableListOf(
@@ -48,6 +48,8 @@ class StoreTest {
         assertEquals(AccountState.PERMISSION, restored.accounts[1].state)
         assertFalse(restored.accounts[1].isOn)
         assertTrue(restored.accounts[1].creditLow)
+        assertEquals(123456789L, restored.accounts[1].creditResetAt)
+        assertEquals(0L, restored.accounts[0].creditResetAt)
         assertEquals(2, restored.commands.size)
         assertEquals("رپورٹ بناؤ", restored.commands[0].text)
         assertEquals(CommandStatus.DONE, restored.commands[1].status)

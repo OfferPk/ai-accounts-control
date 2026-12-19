@@ -28,7 +28,11 @@ so a new version installs over the old one and your data stays.
 - Add / edit / delete accounts. Services: Claude, Gemini, ChatGPT, Copilot,
   Perplexity, DeepSeek, Grok, Meta AI — or write your own service and link.
 - Commands: write a task, assign it to an account, mark it running / done,
-  copy it to paste into the service.
+  copy it to paste into the service. One button saves the command, copies
+  it and opens the service.
+- Credit-low mark with a return time: pick when the credit comes back
+  (1 hour, 3 hours, tonight, tomorrow morning) and the mark clears itself
+  when that time passes. The card shows how long is left.
 - One tap opens the service website/app so you log in and approve
   permission yourself.
 - Recent activity list, search and filters, salees Urdu + English,
@@ -40,7 +44,7 @@ so a new version installs over the old one and your data stays.
 - **Passwords are never stored.** The app never asks for one. You log in
   yourself in the service's own website or app.
 - **The app cannot read a website's credit or limit.** The credit note and
-  the "credit low" mark are written by you, by hand.
+  the "credit low" mark and its return time are written by you, by hand.
 - **No hosting, no server.** Code and APK come from GitHub; all data stays
   only on your phone. The app does not even request the INTERNET
   permission — CI fails the build if it ever appears.
