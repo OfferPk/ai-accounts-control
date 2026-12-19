@@ -8,7 +8,6 @@ import android.content.Context
 import android.content.Intent
 import android.content.res.ColorStateList
 import android.content.res.Configuration
-import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
@@ -17,10 +16,12 @@ import android.os.Bundle
 import android.os.PersistableBundle
 import android.text.Editable
 import android.text.InputType
+import android.text.TextUtils
 import android.text.TextWatcher
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.inputmethod.InputMethodManager
 import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.CheckBox
@@ -39,6 +40,7 @@ import pk.offer.aiaccounts.core.AppData
 import pk.offer.aiaccounts.core.CommandItem
 import pk.offer.aiaccounts.core.CommandStatus
 import pk.offer.aiaccounts.core.Logic
+import pk.offer.aiaccounts.core.PaletteColors
 import pk.offer.aiaccounts.core.Services
 import pk.offer.aiaccounts.core.Store
 import pk.offer.aiaccounts.core.Texts
@@ -58,12 +60,6 @@ class MainActivity : Activity() {
 
     private enum class Tab { DASHBOARD, COMMANDS, ACTIVITY, SETTINGS }
     private enum class Filter { ALL, ON, OPEN, PERMISSION, CREDIT_LOW }
-
-    private data class Palette(
-        val bg: Int, val card: Int, val cardEdge: Int, val text: Int, val muted: Int,
-        val accent: Int, val onAccent: Int, val green: Int, val amber: Int, val red: Int,
-        val chipBg: Int
-    )
 
     private var data = AppData()
     private var urdu = true
@@ -86,22 +82,12 @@ class MainActivity : Activity() {
 
     private val t: Texts get() = if (urdu) AllTexts.urdu else AllTexts.english
 
-    private val pal: Palette
-        get() = if (dark) Palette(
-            bg = Color.parseColor("#0C1210"), card = Color.parseColor("#16201C"),
-            cardEdge = Color.parseColor("#26352E"), text = Color.parseColor("#F2F5F3"),
-            muted = Color.parseColor("#A7B5AE"), accent = Color.parseColor("#1F9D6B"),
-            onAccent = Color.WHITE, green = Color.parseColor("#2FBF7F"),
-            amber = Color.parseColor("#F2B544"), red = Color.parseColor("#F26D6D"),
-            chipBg = Color.parseColor("#22312A")
-        ) else Palette(
-            bg = Color.parseColor("#F4F7F5"), card = Color.WHITE,
-            cardEdge = Color.parseColor("#D8E2DC"), text = Color.parseColor("#14201A"),
-            muted = Color.parseColor("#5A6B62"), accent = Color.parseColor("#0E7A4F"),
-            onAccent = Color.WHITE, green = Color.parseColor("#0E7A4F"),
-            amber = Color.parseColor("#8F5E00"), red = Color.parseColor("#C0392B"),
-            chipBg = Color.parseColor("#E4EDE8")
-        )
+    private val pal: PaletteColors
+        get() = if (dark) PaletteColors.dark else PaletteColors.light
+
+    /** Search box currently on screen, so focus survives a repaint. */
+    private var activeSearchBox: EditText? = null
+    private var lastResumeSignature: String? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -121,14 +107,34 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
-        // Refresh so a credit mark whose time passed while away clears itself.
-        if (::root.isInitialized) render()
+        if (!::root.isInitialized) return
+        // Repaint only when something changed by itself while away (a
+        // credit mark whose time passed, the backup reminder, an undo
+        // slot expiring, a new day). Otherwise coming back from the
+        // browser keeps the search box, its focus and the keyboard.
+        val signature = resumeSignatureNow()
+        if (signature != lastResumeSignature) {
+            lastResumeSignature = signature
+            render(restoreKeyboard = true)
+        }
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        // Phone theme changed: when following the phone, repaint at once.
-        if (::root.isInitialized) render()
+        // Phone theme changed: when following the phone, repaint at once,
+        // keeping search focus and keyboard.
+        if (::root.isInitialized) render(restoreKeyboard = true)
+    }
+
+    private fun resumeSignatureNow(): String {
+        val p = prefs()
+        return Logic.resumeSignature(
+            data, System.currentTimeMillis(),
+            p.getLong("last_backup_at", 0L),
+            p.getLong("backup_reminder_snooze_until", 0L),
+            p.getLong("deleted_account_at", 0L),
+            p.getLong("deleted_command_at", 0L)
+        )
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -416,7 +422,10 @@ class MainActivity : Activity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             for (v in views) {
-                val lp = if (weights) LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                // Equal heights: one long label never makes the row uneven.
+                val lp = if (weights) LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.MATCH_PARENT, 1f
+                )
                 else LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
                 )
@@ -486,8 +495,17 @@ class MainActivity : Activity() {
 
     // ---------- main layout ----------
 
-    private fun render(resetScroll: Boolean = false) {
+    private fun render(
+        resetScroll: Boolean = false, restoreKeyboard: Boolean = false
+    ) {
         val keepScrollY = if (resetScroll) 0 else (scrollView?.scrollY ?: 0)
+        // Keyboard comes back only after resume/theme change, never after
+        // a tap on filter/tab/save (babar may have closed it on purpose).
+        val searchHadFocus = restoreKeyboard &&
+            activeSearchBox?.hasFocus() == true
+        val searchSelection = activeSearchBox?.selectionStart ?: -1
+        activeSearchBox = null
+        lastResumeSignature = resumeSignatureNow()
         root.removeAllViews()
         root.setBackgroundColor(pal.bg)
         root.layoutDirection = if (urdu) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
@@ -516,7 +534,7 @@ class MainActivity : Activity() {
             setPadding(dp(16), dp(14), dp(16), dp(8))
         }
         val titles = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        titles.addView(text(t.appName, 20f, pal.text, bold = true))
+        titles.addView(text(t.appName, 19f, pal.text, bold = true))
         titles.addView(text(t.tagline, 13f, pal.muted))
         header.addView(
             titles,
@@ -525,6 +543,8 @@ class MainActivity : Activity() {
         header.addView(button(if (urdu) "EN" else "اردو") {
             urdu = !urdu; save(); render()
         }.apply {
+            minWidth = dp(48)
+            minimumWidth = dp(48)
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
             )
@@ -535,6 +555,8 @@ class MainActivity : Activity() {
         header.addView(button(if (dark) t.light else t.dark) {
             themeChoice = if (dark) "light" else "dark"; save(); render()
         }.apply {
+            minWidth = dp(48)
+            minimumWidth = dp(48)
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
             )
@@ -573,6 +595,22 @@ class MainActivity : Activity() {
         if (keepScrollY > 0) {
             scroll.post { scroll.scrollTo(0, keepScrollY) }
         }
+        if (searchHadFocus) {
+            val box = activeSearchBox
+            if (box != null) {
+                box.post {
+                    box.requestFocus()
+                    box.setSelection(
+                        if (searchSelection in 0..box.text.length) {
+                            searchSelection
+                        } else box.text.length
+                    )
+                    val imm = getSystemService(Context.INPUT_METHOD_SERVICE)
+                        as InputMethodManager
+                    imm.showSoftInput(box, InputMethodManager.SHOW_IMPLICIT)
+                }
+            }
+        }
     }
 
     private fun addNavButton(label: String, target: Tab) {
@@ -605,7 +643,9 @@ class MainActivity : Activity() {
             setPadding(dp(6), dp(12), dp(6), dp(12))
         }
         box.addView(text(value.toString(), 26f, color, bold = true, gravity = Gravity.CENTER))
-        box.addView(text(label, 12.5f, pal.muted, gravity = Gravity.CENTER))
+        box.addView(text(label, 12f, pal.muted, gravity = Gravity.CENTER).apply {
+            minLines = 2
+        })
         return box
     }
 
@@ -707,17 +747,26 @@ class MainActivity : Activity() {
                 setTextColor(pal.text)
                 setHintTextColor(pal.muted)
                 background = rounded(pal.card, pal.cardEdge)
+                minHeight = dp(48)
                 setPadding(dp(14), dp(12), dp(14), dp(12))
                 inputType = InputType.TYPE_CLASS_TEXT
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
                 )
             }
+            activeSearchBox = searchBox
             content.addView(searchBox)
             content.addView(spacer(8))
 
+            // Two rows (3 + 2): five in one row squeezed each button to
+            // about 62dp and labels broke unevenly; a hidden scrolling
+            // row would make a filter easy to forget.
             val filterRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            val filterRow2 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
             content.addView(filterRow)
+            content.addView(spacer(6))
+            content.addView(filterRow2)
+            var filterCount = 0
             fun addFilter(label: String, value: Filter) {
                 val selected = filter == value
                 val b = Button(this).apply {
@@ -733,8 +782,10 @@ class MainActivity : Activity() {
                     setOnClickListener { filter = value; render() }
                 }
                 val lp = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-                lp.marginEnd = dp(5)
-                filterRow.addView(b, lp)
+                lp.marginEnd = if (filterCount == 2 || filterCount == 4) 0 else dp(5)
+                if (filterCount < 3) filterRow.addView(b, lp)
+                else filterRow2.addView(b, lp)
+                filterCount++
             }
             addFilter(t.filterAll, Filter.ALL)
             addFilter(t.filterOn, Filter.ON)
@@ -822,6 +873,7 @@ class MainActivity : Activity() {
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         )
         val toggle = Switch(this).apply {
+            minHeight = dp(48)
             isChecked = account.isOn
             text = if (account.isOn) t.on else t.off
             textSize = 13f
@@ -1073,6 +1125,7 @@ class MainActivity : Activity() {
             setTextColor(pal.text)
             setHintTextColor(pal.muted)
             background = rounded(pal.card, pal.cardEdge)
+            minHeight = dp(48)
             setPadding(dp(12), dp(10), dp(12), dp(10))
             inputType = if (multi) {
                 InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
@@ -1093,37 +1146,42 @@ class MainActivity : Activity() {
         labels: List<String>, selected: Int, wrap: Boolean = false
     ): Spinner {
         val spinner = Spinner(this)
-        val adapter = if (wrap) {
-            // Long labels (name + state + credit) wrap instead of clipping.
-            object : ArrayAdapter<String>(
-                this, android.R.layout.simple_spinner_item, labels
-            ) {
-                override fun getView(
-                    position: Int, convertView: View?, parent: ViewGroup
-                ): View = labelView(position, convertView)
+        // Own item views in app colours always: the system layout takes
+        // its text colour from the phone theme, so a light app theme on
+        // a dark phone could hide the label on the white card. Long
+        // labels wrap instead of clipping.
+        val adapter = object : ArrayAdapter<String>(
+            this, android.R.layout.simple_spinner_item, labels
+        ) {
+            override fun getView(
+                position: Int, convertView: View?, parent: ViewGroup
+            ): View = labelView(position, convertView, false)
 
-                override fun getDropDownView(
-                    position: Int, convertView: View?, parent: ViewGroup
-                ): View = labelView(position, convertView)
+            override fun getDropDownView(
+                position: Int, convertView: View?, parent: ViewGroup
+            ): View = labelView(position, convertView, true)
 
-                private fun labelView(position: Int, convertView: View?): View {
-                    val view = (convertView as? TextView) ?: TextView(context)
-                    view.text = getItem(position)
-                    view.textSize = 15f
-                    view.setTextColor(pal.text)
-                    view.setPadding(dp(10), dp(10), dp(10), dp(10))
-                    view.maxLines = 2
-                    return view
-                }
+            private fun labelView(
+                position: Int, convertView: View?, dropdown: Boolean
+            ): View {
+                val view = (convertView as? TextView) ?: TextView(context)
+                view.text = getItem(position)
+                view.textSize = 15f
+                view.setTextColor(if (spinner.isEnabled) pal.text else pal.muted)
+                view.setBackgroundColor(pal.card)
+                view.ellipsize = TextUtils.TruncateAt.END
+                view.minHeight = dp(48)
+                view.gravity = Gravity.CENTER_VERTICAL
+                view.setPadding(dp(10), dp(10), dp(10), dp(10))
+                view.maxLines = if (wrap || dropdown) 2 else 1
+                return view
             }
-        } else {
-            ArrayAdapter(this, android.R.layout.simple_spinner_item, labels)
         }
-        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
         spinner.adapter = adapter
         if (selected in labels.indices) spinner.setSelection(selected)
         spinner.background = rounded(pal.card, pal.cardEdge)
-        spinner.setPadding(dp(8), dp(8), dp(8), dp(8))
+        spinner.minimumHeight = dp(48)
+        spinner.setPadding(dp(8), 0, dp(8), 0)
         spinner.layoutParams = LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
         )
@@ -1222,6 +1280,7 @@ class MainActivity : Activity() {
             text = t.creditLowCheck
             textSize = 14f
             setTextColor(pal.text)
+            minHeight = dp(48)
             buttonTintList = ColorStateList.valueOf(pal.accent)
             isChecked = existing?.let { Logic.isCreditLow(it, System.currentTimeMillis()) } ?: false
         }
@@ -1254,6 +1313,7 @@ class MainActivity : Activity() {
             text = t.accountOnCheck
             textSize = 14f
             setTextColor(pal.text)
+            minHeight = dp(48)
             buttonTintList = ColorStateList.valueOf(pal.accent)
             isChecked = existing?.isOn ?: true
         }
@@ -1763,12 +1823,14 @@ class MainActivity : Activity() {
             setTextColor(pal.text)
             setHintTextColor(pal.muted)
             background = rounded(pal.card, pal.cardEdge)
+            minHeight = dp(48)
             setPadding(dp(14), dp(12), dp(14), dp(12))
             inputType = InputType.TYPE_CLASS_TEXT
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
             )
         }
+        activeSearchBox = searchBox
         content.addView(searchBox)
         content.addView(spacer(8))
 
@@ -1948,7 +2010,7 @@ class MainActivity : Activity() {
                             render()
                         },
                         button(t.edit) { showCommandDialog(null, editing = command) },
-                        button(t.openService + " — " + account.name) {
+                        button(t.openService) {
                             openAccount(account)
                         }
                     ))
@@ -2214,7 +2276,7 @@ class MainActivity : Activity() {
         about.addView(text(t.appName, 16f, pal.text, bold = true))
         about.addView(
             text(
-                t.versionLabel + " 1.8  ·  " + t.totalAccounts + ": " + stats.totalAccounts +
+                t.versionLabel + " 1.9  ·  " + t.totalAccounts + ": " + stats.totalAccounts +
                     "  ·  " + t.commands + ": " + data.commands.size,
                 13.5f, pal.muted
             )
