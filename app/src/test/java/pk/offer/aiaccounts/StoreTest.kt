@@ -19,7 +19,7 @@ class StoreTest {
         val data = AppData(
             accounts = mutableListOf(
                 Account(
-                    "a1", "Muse 1", "Muse", "https://claude.ai", true,
+                    "a1", "Claude 1", "Claude", "https://claude.ai", true,
                     AccountState.OPEN, "کریڈٹ آدھا رہ گیا", false, 1000L
                 ),
                 Account(
@@ -32,7 +32,7 @@ class StoreTest {
                 CommandItem("c2", "a2", "Check the sheet", CommandStatus.DONE, 5000L, 6000L)
             )
         )
-        Logic.addActivity(data, "اکاؤنٹ شامل ہوا: Muse 1", "Account added: Muse 1", 7000L)
+        Logic.addActivity(data, "اکاؤنٹ شامل ہوا: Claude 1", "Account added: Claude 1", 7000L)
         return data
     }
 
@@ -43,7 +43,7 @@ class StoreTest {
         assertTrue(restored != null)
         restored!!
         assertEquals(2, restored.accounts.size)
-        assertEquals("Muse 1", restored.accounts[0].name)
+        assertEquals("Claude 1", restored.accounts[0].name)
         assertEquals("کریڈٹ آدھا رہ گیا", restored.accounts[0].creditNote)
         assertEquals(AccountState.PERMISSION, restored.accounts[1].state)
         assertFalse(restored.accounts[1].isOn)
@@ -86,7 +86,7 @@ class StoreTest {
         val json = """
             {"app":"ai-accounts-control","schema":1,
              "accounts":[
-               {"id":"a1","name":"Good","service":"Muse","url":"https://claude.ai",
+               {"id":"a1","name":"Good","service":"Claude","url":"https://claude.ai",
                 "isOn":true,"state":"OPEN","creditNote":"","creditLow":false,"createdAt":1},
                {"id":"","name":"No id"},
                {"id":"a1","name":"Duplicate id"},

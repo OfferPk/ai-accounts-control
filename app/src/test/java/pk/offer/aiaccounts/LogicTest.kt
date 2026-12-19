@@ -22,7 +22,7 @@ class LogicTest {
     private fun account(
         id: String, name: String = id, on: Boolean = true,
         state: AccountState = AccountState.OPEN, creditLow: Boolean = false
-    ) = Account(id, name, "Muse", "https://claude.ai", on, state, "", creditLow, yesterday)
+    ) = Account(id, name, "Claude", "https://claude.ai", on, state, "", creditLow, yesterday)
 
     private fun command(
         id: String, accountId: String, at: Long,
@@ -193,12 +193,15 @@ class LogicTest {
     fun accountNameMustNotBeBlank() {
         assertFalse(Logic.isValidAccountName(""))
         assertFalse(Logic.isValidAccountName("   "))
-        assertTrue(Logic.isValidAccountName("Muse 1"))
+        assertTrue(Logic.isValidAccountName("Claude 1"))
     }
 
     @Test
     fun everyPresetIsHttpsAndFindable() {
         assertTrue(Services.presets.size >= 4)
+        // Names must be unique, else presetFor returns the wrong service.
+        val names = Services.presets.map { it.name.lowercase() }
+        assertEquals(names.size, names.toSet().size)
         for (preset in Services.presets) {
             assertTrue(preset.url.startsWith("https://"))
             assertEquals(preset.url, Logic.normalizeUrl(preset.url))

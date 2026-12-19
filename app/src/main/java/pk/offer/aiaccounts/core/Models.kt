@@ -58,10 +58,10 @@ data class ServicePreset(val name: String, val url: String)
 
 object Services {
     val presets: List<ServicePreset> = listOf(
-        ServicePreset("Muse", "https://claude.ai"),
+        ServicePreset("Claude", "https://claude.ai"),
         ServicePreset("Gemini", "https://gemini.google.com"),
         ServicePreset("ChatGPT", "https://chatgpt.com"),
-        ServicePreset("Muse", "https://github.com/Muse"),
+        ServicePreset("Copilot", "https://github.com/copilot"),
         ServicePreset("Perplexity", "https://www.perplexity.ai"),
         ServicePreset("DeepSeek", "https://chat.deepseek.com"),
         ServicePreset("Grok", "https://grok.com"),

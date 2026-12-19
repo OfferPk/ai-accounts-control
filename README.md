@@ -3,7 +3,7 @@
 سارے اے آئی اکاؤنٹس ایک جگہ، جیسے کئی ذہن ایک ساتھ کام کر رہے ہوں۔
 All your AI accounts in one place, like many minds working together.
 
-Android app for keeping track of many AI service accounts (Muse, Gemini,
+Android app for keeping track of many AI service accounts (Claude, Gemini,
 ChatGPT, or any service you add yourself): which are ON, which are open,
 which are waiting for permission, what task each one was given, and whose
 credit is running low — so the next task goes to a free account without
@@ -25,7 +25,7 @@ so a new version installs over the old one and your data stays.
   state you wrote yourself (ON, open, credit not marked low, least work).
 - Account cards: name, service, state (open / closed / permission needed),
   ON/OFF, today's and total commands, last command time, credit note.
-- Add / edit / delete accounts. Services: Muse, Gemini, ChatGPT, Muse,
+- Add / edit / delete accounts. Services: Claude, Gemini, ChatGPT, Copilot,
   Perplexity, DeepSeek, Grok, Meta AI — or write your own service and link.
 - Commands: write a task, assign it to an account, mark it running / done,
   copy it to paste into the service.

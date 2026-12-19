@@ -29,7 +29,27 @@ jobs:
       - name: Unit tests
         run: |
           chmod +x gradlew
-          ./gradlew testDebugUnitTest --stacktrace
+          set -o pipefail
+          ./gradlew testDebugUnitTest --stacktrace 2>&1 | tee /tmp/gradle-test.log
+
+      - name: Test report summary
+        if: always()
+        run: |
+          python3 - <<'PY'
+          import glob, xml.etree.ElementTree as ET
+          total = failures = errors = skipped = 0
+          for path in glob.glob("app/build/test-results/testDebugUnitTest/*.xml"):
+              root = ET.parse(path).getroot()
+              total += int(root.get("tests", 0))
+              failures += int(root.get("failures", 0))
+              errors += int(root.get("errors", 0))
+              skipped += int(root.get("skipped", 0))
+          passed = total - failures - errors - skipped
+          line = (f"TESTS total={total} passed={passed} "
+                  f"failed={failures + errors} skipped={skipped}")
+          print(line)
+          print(f"::notice title=Test summary::{line}")
+          PY
 
       - name: Build signed release APK
         run: ./gradlew assembleRelease --stacktrace
