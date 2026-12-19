@@ -185,4 +185,27 @@ class StoreTest {
         assertEquals(0L, oldRestored.accounts[0].lastOpenedAt)
         assertEquals(0L, oldRestored.accounts[0].stateSince)
     }
+
+    @Test
+    fun deletedSlotRoundTrip() {
+        val data = sample()
+        // Account undo copy: only that account and its commands.
+        val accountCopy = Store.fromJson(
+            Store.deletedAccountJson(data, data.accounts[0], 8888L)
+        )!!
+        assertEquals(1, accountCopy.accounts.size)
+        assertEquals("Claude 1", accountCopy.accounts[0].name)
+        assertEquals(1, accountCopy.commands.size)
+        assertEquals("رپورٹ بناؤ", accountCopy.commands[0].text)
+        // Command undo copy parses exactly, account snapshot included.
+        val commandCopy = Store.fromJson(
+            Store.deletedCommandJson(data, data.commands[1], 8888L)
+        )!!
+        assertEquals(1, commandCopy.commands.size)
+        assertEquals("c2", commandCopy.commands[0].id)
+        assertEquals("a2", commandCopy.commands[0].accountId)
+        assertEquals(CommandStatus.DONE, commandCopy.commands[0].status)
+        // A normal backup still imports after undo copies exist.
+        assertEquals(2, Store.fromJson(Store.toJson(data, 9999L))!!.accounts.size)
+    }
 }

@@ -65,6 +65,37 @@ object Store {
         return root.toString(2)
     }
 
+    /**
+     * Undo copy of one deleted account with all its commands, in the same
+     * backup format, so it round-trips through [fromJson] exactly.
+     */
+    fun deletedAccountJson(data: AppData, account: Account, deletedAt: Long): String =
+        toJson(
+            AppData(
+                accounts = mutableListOf(account),
+                commands = data.commands.filter { it.accountId == account.id }
+                    .toMutableList()
+            ),
+            deletedAt
+        )
+
+    /**
+     * Undo copy of one deleted command. Its account snapshot rides along
+     * only so the copy parses; restoring checks the live data for the
+     * account and never brings the snapshot account back.
+     */
+    fun deletedCommandJson(data: AppData, command: CommandItem, deletedAt: Long): String {
+        val account = data.accountById(command.accountId)
+        return toJson(
+            AppData(
+                accounts = if (account == null) mutableListOf()
+                else mutableListOf(account),
+                commands = mutableListOf(command)
+            ),
+            deletedAt
+        )
+    }
+
     /** What a backup parse kept and what it had to skip, counted exactly. */
     data class ParseReport(
         val data: AppData,

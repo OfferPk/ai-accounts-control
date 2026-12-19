@@ -386,4 +386,80 @@ object Logic {
             (account?.name?.lowercase()?.contains(q) == true) ||
             (account?.service?.lowercase()?.contains(q) == true)
     }
+
+    // ---------- undo delete + backup reminder (v1.8) ----------
+
+    /** A deleted account/command can be brought back for this long. */
+    const val UNDO_WINDOW_MS = 30L * 24 * 60 * 60 * 1000
+
+    /** Backup reminder after this long without a backup. */
+    const val BACKUP_REMINDER_MS = 7L * 24 * 60 * 60 * 1000
+
+    /** True when an undo slot is too old (or has no time) and must be cleared. */
+    fun undoSlotExpired(deletedAt: Long, now: Long): Boolean =
+        deletedAt <= 0L || now - deletedAt > UNDO_WINDOW_MS
+
+    /**
+     * Brings a deleted account back with all its commands. [deleted] is the
+     * saved undo copy (one account plus its commands). A name that now
+     * exists gets the next free numbered name; an account id that is
+     * already back returns the live account, and colliding command ids
+     * are replaced, so restoring never overwrites or duplicates a record.
+     * Returns the restored account, or null when the copy holds no account.
+     */
+    fun restoreDeletedAccount(data: AppData, deleted: AppData): Account? {
+        val source = deleted.accounts.firstOrNull() ?: return null
+        val account = source.copy()
+        if (data.accountById(account.id) != null) {
+            // Already back (for example a save failed after restoring):
+            // never add a second copy of the same account.
+            return data.accountById(account.id)
+        }
+        val takenNames = data.accounts.map {
+            it.name.trim().replace(Regex("\\s+"), " ").lowercase()
+        }
+        val ownKey = account.name.trim().replace(Regex("\\s+"), " ").lowercase()
+        if (ownKey in takenNames) {
+            val base = account.name.trim().replace(Regex("\\s*\\d+$"), "")
+                .ifBlank { account.name.trim() }
+            account.name = bulkAccountNames(base, 1, data.accounts.map { it.name })
+                .firstOrNull() ?: (base + " 1")
+        }
+        data.accounts.add(account)
+        val liveCommandIds = data.commands.map { it.id }.toMutableSet()
+        for (command in deleted.commands) {
+            if (command.accountId != source.id) continue
+            val restored = command.copy(accountId = account.id)
+            if (!liveCommandIds.add(restored.id)) {
+                data.commands.add(restored.copy(id = newId()))
+            } else {
+                data.commands.add(restored)
+            }
+        }
+        return account
+    }
+
+    /**
+     * Brings one deleted command back. False (and no change) when its
+     * account no longer exists or the command is already back.
+     */
+    fun restoreDeletedCommand(data: AppData, command: CommandItem): Boolean {
+        if (data.accountById(command.accountId) == null) return false
+        if (data.commands.any { it.id == command.id }) return false
+        data.commands.add(command.copy())
+        return true
+    }
+
+    /**
+     * Backup reminder is due when there is data worth keeping, the last
+     * backup is missing or at least a week old, and babar has not asked
+     * to be reminded later. Shown as one line, never a popup.
+     */
+    fun backupReminderDue(
+        lastBackupAt: Long, now: Long, accountCount: Int, snoozeUntil: Long
+    ): Boolean {
+        if (accountCount < 1) return false
+        if (now < snoozeUntil) return false
+        return lastBackupAt <= 0L || now - lastBackupAt >= BACKUP_REMINDER_MS
+    }
 }
