@@ -202,6 +202,37 @@ class LogicTest {
     }
 
     @Test
+    fun urlNormalizationIsStrictAboutHostAndPort() {
+        assertNull(Logic.normalizeUrl("https://#a.b"))
+        assertNull(Logic.normalizeUrl("https://.a.b"))
+        assertNull(Logic.normalizeUrl("https://a..b"))
+        assertNull(Logic.normalizeUrl("https://claude.ai:99999"))
+        assertNull(Logic.normalizeUrl("https://claude.ai:0"))
+        assertNull(Logic.normalizeUrl("https://claude_ai.com"))
+        assertNull(Logic.normalizeUrl("https://-claude.ai"))
+        assertNull(Logic.normalizeUrl("https://127.0.0.1"))
+        assertEquals("https://claude.ai", Logic.normalizeUrl("HTTPS://CLAUDE.AI"))
+        assertEquals("https://claude.ai/chat", Logic.normalizeUrl("https://Claude.AI/chat"))
+        assertEquals("claude.ai", Logic.hostOf("https://www.claude.ai/chat")?.removePrefix("www."))
+    }
+
+    @Test
+    fun foreignPresetLinkWarnsOnlyForKnownServices() {
+        val real = account("a1")
+        assertFalse(Logic.isForeignPresetLink(real))
+        val sub = account("a2").apply { url = "https://app.claude.ai" }
+        assertFalse(Logic.isForeignPresetLink(sub))
+        val lookAlike = account("a3").apply { url = "https://claude.ai.evil-example.com" }
+        assertTrue(Logic.isForeignPresetLink(lookAlike))
+        val other = account("a4").apply { url = "https://example.com" }
+        assertTrue(Logic.isForeignPresetLink(other))
+        val custom = account("a5").apply { service = "My Own Service"; url = "https://example.com" }
+        assertFalse(Logic.isForeignPresetLink(custom))
+        val noLink = account("a6").apply { url = "" }
+        assertFalse(Logic.isForeignPresetLink(noLink))
+    }
+
+    @Test
     fun accountNameMustNotBeBlank() {
         assertFalse(Logic.isValidAccountName(""))
         assertFalse(Logic.isValidAccountName("   "))

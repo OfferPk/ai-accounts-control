@@ -19,13 +19,13 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Privacy guard - no INTERNET permission in manifest
+      - name: Privacy guard - zero permissions in manifest
         run: |
-          if grep -E 'uses-permission[^>]*INTERNET' app/src/main/AndroidManifest.xml; then
-            echo "INTERNET permission found - this app must never have it"
+          if grep -E '<uses-permission' app/src/main/AndroidManifest.xml; then
+            echo "A permission was found - this app must request none at all"
             exit 1
           fi
-          echo "OK: no INTERNET permission"
+          echo "OK: zero permissions in manifest"
 
       - name: Unit tests
         run: |
@@ -75,16 +75,16 @@ jobs:
       - name: Build signed release APK
         run: ./gradlew assembleRelease --stacktrace
 
-      - name: Verify built APK has no INTERNET permission
+      - name: Verify built APK requests zero permissions
         run: |
           AAPT2=$(find "$ANDROID_HOME/build-tools" -name aapt2 | sort -V | tail -1)
           echo "Using $AAPT2"
           "$AAPT2" dump permissions app/build/outputs/apk/release/app-release.apk | tee /tmp/permissions.txt
-          if grep -i INTERNET /tmp/permissions.txt; then
-            echo "Built APK requests INTERNET - failing"
+          if grep -E '^uses-permission' /tmp/permissions.txt; then
+            echo "Built APK requests a permission - failing"
             exit 1
           fi
-          echo "OK: built APK has no INTERNET permission"
+          echo "OK: built APK requests zero permissions"
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4

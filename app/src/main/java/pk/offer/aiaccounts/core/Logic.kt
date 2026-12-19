@@ -277,10 +277,63 @@ object Logic {
                 lower.startsWith("file:") || lower.startsWith("intent:") -> return null
             else -> "https://$trimmed"
         }
-        val host = withScheme.substringAfter("://").substringBefore("/").substringBefore("?")
-        // Reject user:password@host links so a password can never be stored in a URL.
-        if (host.contains("@")) return null
-        if (host.isEmpty() || !host.contains(".")) return null
-        return withScheme
+        // Strict parse: a real host, a sane port, and no user:password@host,
+        // so a password can never be stored in a URL and a look-alike or
+        // broken link (https://#a.b, .a.b, bad port) is refused up front.
+        val uri = try {
+            java.net.URI(withScheme)
+        } catch (e: Exception) {
+            return null
+        }
+        if (uri.scheme?.lowercase() != "https") return null
+        if (!uri.userInfo.isNullOrEmpty()) return null
+        val host = uri.host?.lowercase()?.removeSuffix(".") ?: return null
+        if (!isValidHost(host)) return null
+        if (uri.port != -1 && uri.port !in 1..65535) return null
+        val portPart = if (uri.port == -1) "" else ":${uri.port}"
+        val path = uri.rawPath ?: ""
+        val query = uri.rawQuery?.let { "?$it" } ?: ""
+        val fragment = uri.rawFragment?.let { "#$it" } ?: ""
+        return "https://$host$portPart$path$query$fragment"
+    }
+
+    private fun isValidHost(host: String): Boolean {
+        if (host.length !in 4..253 || !host.contains(".")) return false
+        val labels = host.split(".")
+        if (labels.any { it.isEmpty() || it.length > 63 }) return false
+        if (labels.any { label ->
+                label.startsWith("-") || label.endsWith("-") ||
+                    !label.all { it.isLetterOrDigit() || it == '-' }
+            }
+        ) return false
+        // Last part must look like a real ending (letters, at least two),
+        // which also refuses raw number addresses for login pages.
+        val last = labels.last()
+        return last.length >= 2 && last.all { it.isLetter() }
+    }
+
+    /** Host of a normalised link, or null when there is no usable link. */
+    fun hostOf(url: String): String? {
+        val normalised = normalizeUrl(url)?.takeIf { it.isNotEmpty() } ?: return null
+        return try {
+            java.net.URI(normalised).host?.lowercase()
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    /**
+     * True when a known service (Claude, Gemini, ...) points at a different
+     * website than its own — a possible look-alike login page. Subdomains of
+     * the real site and the www form are fine. Custom services never warn.
+     */
+    fun isForeignPresetLink(account: Account): Boolean {
+        val preset = Services.presetFor(account.service) ?: return false
+        val host = hostOf(account.url) ?: return false
+        val presetHost = hostOf(preset.url) ?: return false
+        fun bare(h: String) = h.removePrefix("www.")
+        val a = bare(host)
+        val b = bare(presetHost)
+        return a != b && !a.endsWith(".$b") && !b.endsWith(".$a")
     }
 }
