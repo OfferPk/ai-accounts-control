@@ -63,13 +63,33 @@ object Store {
         return root.toString(2)
     }
 
+    /** What a backup parse kept and what it had to skip, counted exactly. */
+    data class ParseReport(
+        val data: AppData,
+        val exportedAt: Long,
+        val droppedAccounts: Int,
+        val droppedCommands: Int,
+        val droppedActivity: Int,
+        val duplicateNames: Int
+    ) {
+        val droppedTotal: Int get() = droppedAccounts + droppedCommands + droppedActivity
+    }
+
     /**
      * Parses a backup. Returns null when the text is not a valid backup of
      * this app, so a wrong file can never wipe the phone's data.
      * Individual broken rows are skipped; commands pointing at a missing
      * account are dropped.
      */
-    fun fromJson(text: String): AppData? {
+    fun fromJson(text: String): AppData? = parseReport(text)?.data
+
+    /**
+     * Like [fromJson] but counts every skipped row, so an import can tell
+     * babar exactly what did not come back instead of dropping it silently.
+     * A section present with the wrong type (e.g. "commands" not a list)
+     * rejects the whole backup — it must never read as an empty list.
+     */
+    fun parseReport(text: String): ParseReport? {
         val root = try {
             JSONObject(text.trim())
         } catch (e: Exception) {
@@ -79,16 +99,24 @@ object Store {
         val schema = root.optInt("schema", -1)
         if (schema < 1 || schema > SCHEMA) return null
         val accountsJson = root.optJSONArray("accounts") ?: return null
+        if (root.has("commands") && root.optJSONArray("commands") == null) return null
+        if (root.has("activity") && root.optJSONArray("activity") == null) return null
         val commandsJson = root.optJSONArray("commands") ?: JSONArray()
         val activityJson = root.optJSONArray("activity") ?: JSONArray()
+        var droppedAccounts = 0
+        var droppedCommands = 0
+        var droppedActivity = 0
 
         val data = AppData()
         val seenAccountIds = mutableSetOf<String>()
         for (i in 0 until accountsJson.length()) {
-            val o = accountsJson.optJSONObject(i) ?: continue
+            val o = accountsJson.optJSONObject(i)
+            if (o == null) { droppedAccounts++; continue }
             val id = o.optString("id").trim()
             val name = o.optString("name").trim()
-            if (id.isEmpty() || name.isEmpty() || !seenAccountIds.add(id)) continue
+            if (id.isEmpty() || name.isEmpty() || !seenAccountIds.add(id)) {
+                droppedAccounts++; continue
+            }
             val state = try {
                 AccountState.valueOf(o.optString("state"))
             } catch (e: Exception) {
@@ -115,12 +143,15 @@ object Store {
 
         val seenCommandIds = mutableSetOf<String>()
         for (i in 0 until commandsJson.length()) {
-            val o = commandsJson.optJSONObject(i) ?: continue
+            val o = commandsJson.optJSONObject(i)
+            if (o == null) { droppedCommands++; continue }
             val id = o.optString("id").trim()
             val accountId = o.optString("accountId").trim()
             val commandText = o.optString("text")
-            if (id.isEmpty() || commandText.isBlank() || !seenCommandIds.add(id)) continue
-            if (data.accountById(accountId) == null) continue
+            if (id.isEmpty() || commandText.isBlank() || !seenCommandIds.add(id)) {
+                droppedCommands++; continue
+            }
+            if (data.accountById(accountId) == null) { droppedCommands++; continue }
             val status = try {
                 CommandStatus.valueOf(o.optString("status"))
             } catch (e: Exception) {
@@ -139,11 +170,15 @@ object Store {
         }
 
         for (i in 0 until activityJson.length()) {
-            if (data.activity.size >= Logic.MAX_ACTIVITY) break
-            val o = activityJson.optJSONObject(i) ?: continue
+            if (data.activity.size >= Logic.MAX_ACTIVITY) {
+                droppedActivity += activityJson.length() - i
+                break
+            }
+            val o = activityJson.optJSONObject(i)
+            if (o == null) { droppedActivity++; continue }
             val urdu = o.optString("urdu")
             val english = o.optString("english")
-            if (urdu.isBlank() && english.isBlank()) continue
+            if (urdu.isBlank() && english.isBlank()) { droppedActivity++; continue }
             data.activity.add(
                 ActivityItem(
                     id = o.optString("id").ifBlank { Logic.newId() },
@@ -153,6 +188,14 @@ object Store {
                 )
             )
         }
-        return data
+        val nameCounts = data.accounts.groupingBy { it.name.trim().lowercase() }.eachCount()
+        return ParseReport(
+            data = data,
+            exportedAt = root.optLong("exportedAt", 0L),
+            droppedAccounts = droppedAccounts,
+            droppedCommands = droppedCommands,
+            droppedActivity = droppedActivity,
+            duplicateNames = nameCounts.values.sumOf { it - 1 }
+        )
     }
 }

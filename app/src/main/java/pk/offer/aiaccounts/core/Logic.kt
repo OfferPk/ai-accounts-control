@@ -186,8 +186,28 @@ object Logic {
     const val MAX_BULK_TASKS = 20
 
     /** One task per line; blank lines are dropped, at most [MAX_BULK_TASKS]. */
-    fun parseTaskLines(raw: String): List<String> =
-        raw.lines().map { it.trim() }.filter { it.isNotEmpty() }.take(MAX_BULK_TASKS)
+    fun parseTaskLines(raw: String): List<String> = parseTaskLinesResult(raw).tasks
+
+    /** Parsed tasks plus how many written lines were left out by the cap. */
+    data class TaskLinesResult(
+        val tasks: List<String>,
+        val droppedCount: Int,
+        val droppedLines: List<String> = emptyList()
+    )
+
+    /**
+     * Like [parseTaskLines] but also counts the lines beyond the cap, so the
+     * app can tell babar exactly how many tasks were not taken instead of
+     * silently cutting them.
+     */
+    fun parseTaskLinesResult(raw: String): TaskLinesResult {
+        val lines = raw.lines().map { it.trim() }.filter { it.isNotEmpty() }
+        return TaskLinesResult(
+            tasks = lines.take(MAX_BULK_TASKS),
+            droppedCount = (lines.size - MAX_BULK_TASKS).coerceAtLeast(0),
+            droppedLines = lines.drop(MAX_BULK_TASKS)
+        )
+    }
 
     /**
      * Hands each task to the best free account, one by one, counting the
