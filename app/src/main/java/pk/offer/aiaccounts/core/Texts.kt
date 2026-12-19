@@ -185,7 +185,22 @@ data class Texts(
     val lastOpened: String,
     val stateSince: String,
     val themeSystem: String,
-    val creditResetKeep: String
+    val creditResetKeep: String,
+    val undoDeletedAccount: String,
+    val undoDeletedCommand: String,
+    val undoRestore: String,
+    val undoDismiss: String,
+    val undoRestored: String,
+    val undoAccountGone: String,
+    val lastBackupAt: String,
+    val backupNever: String,
+    val backupReminder: String,
+    val backupReminderLater: String,
+    val backupMakeNow: String,
+    val backupUninstallWarning: String,
+    val actRestored: String,
+    val deleteCommandBody: String,
+    val undoAccountFirst: String
 )
 
 object AllTexts {
@@ -256,7 +271,7 @@ object AllTexts {
         accountSaved = "اکاؤنٹ محفوظ ہو گیا۔",
         accountDeleted = "اکاؤنٹ حذف ہو گیا۔",
         deleteAccountTitle = "اکاؤنٹ حذف کریں؟",
-        deleteAccountBody = "اس اکاؤنٹ کی کمانڈیں بھی حذف ہو جائیں گی۔ یہ واپس نہیں آئے گا۔",
+        deleteAccountBody = "اس اکاؤنٹ کی کمانڈیں بھی حذف ہو جائیں گی۔ آخری حذف شدہ اکاؤنٹ ڈیش بورڈ سے 30 دن کے اندر واپس لایا جا سکتا ہے۔",
         commandText = "کام / کمانڈ",
         commandHint = "جو کام کروانا ہے وہ لکھیں",
         chooseAccount = "اکاؤنٹ چنیں",
@@ -373,7 +388,22 @@ object AllTexts {
         lastOpened = "آخری بار کھولا",
         stateSince = "اس حالت میں",
         themeSystem = "فون کے مطابق",
-        creditResetKeep = "موجودہ وقت برقرار رکھیں"
+        creditResetKeep = "موجودہ وقت برقرار رکھیں",
+        undoDeletedAccount = "حذف ہوا اکاؤنٹ واپس لائیں",
+        undoDeletedCommand = "حذف ہوئی کمانڈ واپس لائیں",
+        undoRestore = "واپس لائیں",
+        undoDismiss = "حذف ہی رہنے دیں",
+        undoRestored = "واپسی ہو گئی۔",
+        undoAccountGone = "وہ اکاؤنٹ اب موجود نہیں، کمانڈ واپس نہیں آ سکتی۔",
+        lastBackupAt = "آخری بیک اپ فائل میں محفوظ کیا:",
+        backupNever = "ابھی تک بیک اپ فائل میں محفوظ نہیں کیا۔",
+        backupReminder = "بیک اپ بنانا باقی ہے۔ نیا بیک اپ فائل میں محفوظ کر لیں۔",
+        backupReminderLater = "بعد میں",
+        backupMakeNow = "بیک اپ بنائیں",
+        backupUninstallWarning = "ایپ حذف کرنے یا فون بدلنے سے ڈیٹا ختم ہو جائے گا، کیونکہ ڈیٹا صرف اسی فون میں ہے۔ بیک اپ فائل کہیں اور بھی رکھیں۔",
+        actRestored = "حذف شدہ واپس لایا گیا",
+        deleteCommandBody = "یہ کمانڈ حذف ہو جائے گی۔ آخری حذف شدہ کمانڈ ڈیش بورڈ سے 30 دن کے اندر واپس لائی جا سکتی ہے۔",
+        undoAccountFirst = "پہلے اکاؤنٹ واپس لائیں، پھر یہ کمانڈ واپس آئے گی۔"
     )
 
     val english = Texts(
@@ -443,7 +473,7 @@ object AllTexts {
         accountSaved = "Account saved.",
         accountDeleted = "Account deleted.",
         deleteAccountTitle = "Delete this account?",
-        deleteAccountBody = "Its commands will also be deleted. This cannot be undone.",
+        deleteAccountBody = "Its commands will also be deleted. The most recently deleted account can be brought back from the dashboard within 30 days.",
         commandText = "Task / command",
         commandHint = "Write the task to be done",
         chooseAccount = "Choose account",
@@ -560,6 +590,21 @@ object AllTexts {
         lastOpened = "Last opened",
         stateSince = "In this state since",
         themeSystem = "Follow phone",
-        creditResetKeep = "Keep the current time"
+        creditResetKeep = "Keep the current time",
+        undoDeletedAccount = "Bring back the deleted account",
+        undoDeletedCommand = "Bring back the deleted command",
+        undoRestore = "Bring back",
+        undoDismiss = "Leave deleted",
+        undoRestored = "It is back.",
+        undoAccountGone = "That account no longer exists, so the command cannot come back.",
+        lastBackupAt = "Last backup saved to a file:",
+        backupNever = "No backup saved to a file yet.",
+        backupReminder = "A backup is due. Save a new backup to a file.",
+        backupReminderLater = "Later",
+        backupMakeNow = "Make backup",
+        backupUninstallWarning = "Deleting the app or changing phone will erase the data, because it lives only on this phone. Keep a backup file somewhere else too.",
+        actRestored = "Deleted item restored",
+        deleteCommandBody = "This command will be deleted. The most recently deleted command can be brought back from the dashboard within 30 days.",
+        undoAccountFirst = "Bring the account back first, then this command can return."
     )
 }

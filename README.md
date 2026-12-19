@@ -49,7 +49,14 @@ so a new version installs over the old one and your data stays.
   first shows the backup date and exactly how many broken rows will be
   skipped, keeps a snapshot of the current data so the restore can be
   undone from Settings, and a failed save is always reported — data is
-  never lost silently.
+  never lost silently. Settings shows when the last backup was saved to
+  a file, and when a backup is due a quiet one-line reminder appears
+  (never a popup; sharing alone does not silence it, because a cancelled
+  share leaves no backup).
+- Deleted by mistake? The most recently deleted account (with its
+  commands) and the most recently deleted command can each be brought
+  back from the dashboard within 30 days. Deleting all data also clears
+  these undo copies, so erased data stays erased.
 
 ## Honest limits — اہم اطلاع
 
@@ -60,6 +67,8 @@ so a new version installs over the old one and your data stays.
 - **No hosting, no server.** Code and APK come from GitHub; all data stays
   only on your phone. The app does not even request the INTERNET
   permission — CI fails the build if it ever appears.
+- **Deleting the app or changing phone erases the data**, because it lives
+  only on this phone. Keep a backup file somewhere else too.
 
 ## Build
 

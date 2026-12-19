@@ -99,7 +99,7 @@ class MainActivity : Activity() {
             cardEdge = Color.parseColor("#D8E2DC"), text = Color.parseColor("#14201A"),
             muted = Color.parseColor("#5A6B62"), accent = Color.parseColor("#0E7A4F"),
             onAccent = Color.WHITE, green = Color.parseColor("#0E7A4F"),
-            amber = Color.parseColor("#B97A0B"), red = Color.parseColor("#C0392B"),
+            amber = Color.parseColor("#8F5E00"), red = Color.parseColor("#C0392B"),
             chipBg = Color.parseColor("#E4EDE8")
         )
 
@@ -195,6 +195,155 @@ class MainActivity : Activity() {
             "$englishLabel: $accountName",
             System.currentTimeMillis()
         )
+    }
+
+    // ---------- undo delete + backup reminder (v1.8) ----------
+
+    private fun clearUndoSlots() {
+        prefs().edit()
+            .remove("deleted_account_undo").remove("deleted_account_at")
+            .remove("deleted_command_undo").remove("deleted_command_at")
+            .commit()
+    }
+
+    /** Reads one undo slot; an expired or broken copy is cleared, never stuck. */
+    private fun undoSlot(jsonKey: String, atKey: String): AppData? {
+        val json = prefs().getString(jsonKey, null) ?: return null
+        val at = prefs().getLong(atKey, 0L)
+        val parsed = if (Logic.undoSlotExpired(at, System.currentTimeMillis())) {
+            null
+        } else {
+            Store.fromJson(json)?.takeIf {
+                it.accounts.isNotEmpty() || it.commands.isNotEmpty()
+            }
+        }
+        if (parsed == null) {
+            prefs().edit().remove(jsonKey).remove(atKey).commit()
+        }
+        return parsed
+    }
+
+    private fun undoBanners(): List<LinearLayout> {
+        val banners = mutableListOf<LinearLayout>()
+        val deletedAccount = undoSlot("deleted_account_undo", "deleted_account_at")
+        val account = deletedAccount?.accounts?.firstOrNull()
+        if (deletedAccount != null && account != null) {
+            val banner = card()
+            banner.addView(text(t.undoDeletedAccount, 15f, pal.amber, bold = true))
+            banner.addView(spacer(4))
+            banner.addView(
+                text(
+                    account.name + "  ·  " + t.commands + ": " +
+                        deletedAccount.commands.size,
+                    14f, pal.text
+                )
+            )
+            banner.addView(spacer(8))
+            banner.addView(row(
+                button(t.undoRestore, primary = true) {
+                    val alreadyBack = data.accountById(account.id) != null
+                    val restored = Logic.restoreDeletedAccount(data, deletedAccount)
+                    if (restored != null && !alreadyBack) {
+                        act(
+                            AllTexts.urdu.actRestored, AllTexts.english.actRestored,
+                            restored.name
+                        )
+                    }
+                    if (save()) {
+                        prefs().edit().remove("deleted_account_undo")
+                            .remove("deleted_account_at").commit()
+                        toast(t.undoRestored)
+                    }
+                    render()
+                },
+                button(t.undoDismiss) {
+                    prefs().edit().remove("deleted_account_undo")
+                        .remove("deleted_account_at").commit()
+                    render()
+                }
+            ))
+            banners.add(banner)
+        }
+        val deletedCommand = undoSlot("deleted_command_undo", "deleted_command_at")
+        val command = deletedCommand?.commands?.firstOrNull()
+        if (command != null) {
+            val banner = card()
+            banner.addView(text(t.undoDeletedCommand, 15f, pal.amber, bold = true))
+            banner.addView(spacer(4))
+            banner.addView(text(command.text, 14f, pal.text).apply {
+                maxLines = 3
+                ellipsize = android.text.TextUtils.TruncateAt.END
+            })
+            banner.addView(spacer(8))
+            banner.addView(row(
+                button(t.undoRestore, primary = true) {
+                    val alreadyBack = data.commands.any { it.id == command.id }
+                    if (alreadyBack) {
+                        // Restored earlier but the save failed: save again
+                        // before clearing the only undo copy.
+                        if (save()) {
+                            prefs().edit().remove("deleted_command_undo")
+                                .remove("deleted_command_at").commit()
+                            toast(t.undoRestored)
+                        }
+                    } else if (Logic.restoreDeletedCommand(data, command)) {
+                        act(
+                            AllTexts.urdu.actRestored, AllTexts.english.actRestored,
+                            data.accountById(command.accountId)?.name ?: "—"
+                        )
+                        if (save()) {
+                            prefs().edit().remove("deleted_command_undo")
+                                .remove("deleted_command_at").commit()
+                            toast(t.undoRestored)
+                        }
+                    } else if (account != null && account.id == command.accountId) {
+                        // The account itself is waiting in the undo slot:
+                        // keep this command copy, restore the account first.
+                        toast(t.undoAccountFirst)
+                    } else {
+                        // Account truly gone: clear the slot so no dead
+                        // button stays on screen.
+                        prefs().edit().remove("deleted_command_undo")
+                            .remove("deleted_command_at").commit()
+                        toast(t.undoAccountGone)
+                    }
+                    render()
+                },
+                button(t.undoDismiss) {
+                    prefs().edit().remove("deleted_command_undo")
+                        .remove("deleted_command_at").commit()
+                    render()
+                }
+            ))
+            banners.add(banner)
+        }
+        return banners
+    }
+
+    private fun backupReminderDueNow(): Boolean = Logic.backupReminderDue(
+        prefs().getLong("last_backup_at", 0L),
+        System.currentTimeMillis(),
+        data.accounts.size,
+        prefs().getLong("backup_reminder_snooze_until", 0L)
+    )
+
+    /** One quiet line, never a popup, so it informs without nagging. */
+    private fun backupReminderCard(): LinearLayout? {
+        if (!backupReminderDueNow()) return null
+        val card = card()
+        card.addView(text(t.backupReminder, 14f, pal.amber))
+        card.addView(spacer(8))
+        card.addView(row(
+            button(t.backupMakeNow, primary = true) { exportToFile() },
+            button(t.backupReminderLater) {
+                prefs().edit().putLong(
+                    "backup_reminder_snooze_until",
+                    System.currentTimeMillis() + Logic.BACKUP_REMINDER_MS
+                ).commit()
+                render()
+            }
+        ))
+        return card
     }
 
     // ---------- small view helpers ----------
@@ -463,6 +612,9 @@ class MainActivity : Activity() {
     private fun renderDashboard() {
         val now = System.currentTimeMillis()
         val stats = Logic.stats(data, now)
+
+        for (banner in undoBanners()) content.addView(banner)
+        backupReminderCard()?.let { content.addView(it) }
 
         content.addView(
             row(
@@ -883,10 +1035,27 @@ class MainActivity : Activity() {
             .setTitle(t.deleteAccountTitle)
             .setMessage(account.name + "\n" + t.deleteAccountBody)
             .setPositiveButton(t.delete) { _, _ ->
-                Logic.removeAccount(data, account.id)
-                act(AllTexts.urdu.actAccountDeleted, AllTexts.english.actAccountDeleted, account.name)
-                val saved = save(); render()
-                if (saved) toast(t.accountDeleted)
+                // Undo copy first: if it cannot be saved, do not delete.
+                val slotOk = prefs().edit()
+                    .putString(
+                        "deleted_account_undo",
+                        Store.deletedAccountJson(
+                            data, account, System.currentTimeMillis()
+                        )
+                    )
+                    .putLong("deleted_account_at", System.currentTimeMillis())
+                    .commit()
+                if (!slotOk) {
+                    toast(t.saveFailed)
+                } else {
+                    Logic.removeAccount(data, account.id)
+                    act(
+                        AllTexts.urdu.actAccountDeleted,
+                        AllTexts.english.actAccountDeleted, account.name
+                    )
+                    val saved = save(); render()
+                    if (saved) toast(t.accountDeleted)
+                }
             }
             .setNegativeButton(t.cancel, null)
             .show()
@@ -1576,6 +1745,7 @@ class MainActivity : Activity() {
     // ---------- commands tab ----------
 
     private fun renderCommands() {
+        for (banner in undoBanners()) content.addView(banner)
         content.addView(button("+ " + t.addCommand, primary = true) {
             if (data.accounts.isEmpty()) toast(t.noAccountsTitle) else showCommandDialog(null)
         })
@@ -1722,16 +1892,35 @@ class MainActivity : Activity() {
                     button(t.delete, danger = true) {
                         dialogBuilder()
                             .setTitle(t.deleteCommandTitle)
-                            .setMessage(command.text)
+                            .setMessage(command.text + "\n" + t.deleteCommandBody)
                             .setPositiveButton(t.delete) { _, _ ->
-                                data.commands.removeAll { it.id == command.id }
-                                act(
-                                    AllTexts.urdu.actCommandDeleted,
-                                    AllTexts.english.actCommandDeleted,
-                                    account?.name ?: "—"
-                                )
-                                val saved = save(); render()
-                                if (saved) toast(t.deleted)
+                                // Undo copy first, in its own slot so an
+                                // account undo is never erased by this.
+                                val slotOk = prefs().edit()
+                                    .putString(
+                                        "deleted_command_undo",
+                                        Store.deletedCommandJson(
+                                            data, command,
+                                            System.currentTimeMillis()
+                                        )
+                                    )
+                                    .putLong(
+                                        "deleted_command_at",
+                                        System.currentTimeMillis()
+                                    )
+                                    .commit()
+                                if (!slotOk) {
+                                    toast(t.saveFailed)
+                                } else {
+                                    data.commands.removeAll { it.id == command.id }
+                                    act(
+                                        AllTexts.urdu.actCommandDeleted,
+                                        AllTexts.english.actCommandDeleted,
+                                        account?.name ?: "—"
+                                    )
+                                    val saved = save(); render()
+                                    if (saved) toast(t.deleted)
+                                }
                             }
                             .setNegativeButton(t.cancel, null)
                             .show()
@@ -1871,6 +2060,18 @@ class MainActivity : Activity() {
         backupCard.addView(text(t.backupTitle, 16f, pal.text, bold = true))
         backupCard.addView(spacer(4))
         backupCard.addView(text(t.backupBody, 13.5f, pal.muted))
+        backupCard.addView(spacer(6))
+        val lastBackupAt = prefs().getLong("last_backup_at", 0L)
+        backupCard.addView(
+            text(
+                if (lastBackupAt > 0L) {
+                    t.lastBackupAt + " " + formatTime(lastBackupAt)
+                } else t.backupNever,
+                13.5f, if (backupReminderDueNow()) pal.amber else pal.muted
+            )
+        )
+        backupCard.addView(spacer(6))
+        backupCard.addView(text(t.backupUninstallWarning, 13.5f, pal.amber))
         backupCard.addView(spacer(10))
         backupCard.addView(button(t.exportShare, primary = true) { shareBackup() })
         backupCard.addView(spacer(6))
@@ -1906,6 +2107,7 @@ class MainActivity : Activity() {
                             if (save()) {
                                 prefs().edit().remove("data_before_import")
                                     .remove("data_before_import_at").commit()
+                                clearUndoSlots()
                                 toast(t.undoImportDone)
                             }
                             render()
@@ -1974,6 +2176,7 @@ class MainActivity : Activity() {
                                 if (save()) {
                                     prefs().edit().remove("data_corrupt_backup")
                                         .remove("data_corrupt_at").commit()
+                                    clearUndoSlots()
                                     toast(t.corruptRestored)
                                 }
                                 render()
@@ -2011,7 +2214,7 @@ class MainActivity : Activity() {
         about.addView(text(t.appName, 16f, pal.text, bold = true))
         about.addView(
             text(
-                t.versionLabel + " 1.7  ·  " + t.totalAccounts + ": " + stats.totalAccounts +
+                t.versionLabel + " 1.8  ·  " + t.totalAccounts + ": " + stats.totalAccounts +
                     "  ·  " + t.commands + ": " + data.commands.size,
                 13.5f, pal.muted
             )
@@ -2032,9 +2235,16 @@ class MainActivity : Activity() {
                     // broken copy and snapshot, so a failed save cannot
                     // destroy the only recovery copies.
                     if (save()) {
+                        // Undo copies and backup times go too: erased data
+                        // must not come back, and an old backup time would
+                        // hide the reminder for the new data.
                         prefs().edit()
                             .remove("data_corrupt_backup").remove("data_corrupt_at")
                             .remove("data_before_import").remove("data_before_import_at")
+                            .remove("deleted_account_undo").remove("deleted_account_at")
+                            .remove("deleted_command_undo").remove("deleted_command_at")
+                            .remove("last_backup_at")
+                            .remove("backup_reminder_snooze_until")
                             .commit()
                         toast(t.deleted)
                     }
@@ -2066,6 +2276,9 @@ class MainActivity : Activity() {
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
             startActivity(Intent.createChooser(intent, t.exportShare))
+            // The chooser may still be cancelled, so sharing does not
+            // count as a backup and never silences the reminder. Only a
+            // file export that really wrote the file records the time.
         } catch (e: Exception) {
             toast(t.cannotOpen)
         }
@@ -2110,7 +2323,11 @@ class MainActivity : Activity() {
                         stream.use { out ->
                             out.write(backupJson().toByteArray(Charsets.UTF_8))
                         }
+                        prefs().edit()
+                            .putLong("last_backup_at", System.currentTimeMillis())
+                            .commit()
                         toast(t.exportDone)
+                        render()
                     }
                 } catch (e: Exception) {
                     toast(t.cannotOpen)
@@ -2182,8 +2399,12 @@ class MainActivity : Activity() {
                         filter = Filter.ALL
                         commandFilter = null
                         act(AllTexts.urdu.actImported, AllTexts.english.actImported, t.appName)
-                        val saved = save(); render()
-                        if (saved) toast(t.importDone)
+                        val saved = save()
+                        if (saved) {
+                            clearUndoSlots()
+                            toast(t.importDone)
+                        }
+                        render()
                     }
                     .setNegativeButton(t.cancel, null)
                     .show()

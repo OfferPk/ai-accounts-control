@@ -18,6 +18,11 @@ What it never does:
 - Backup files contain account names, commands and notes (never a
   password). A backup leaves the phone only when you share/save it
   yourself — keep it somewhere safe.
+- The most recently deleted account and the most recently deleted
+  command are each kept on the phone for 30 days so they can be brought
+  back from the dashboard; deleting all data clears these undo copies
+  too. Deleting the app or changing phone erases everything, so keep a
+  backup file somewhere else.
 
 Official releases only: install this app only from
 https://github.com/OfferPk/ai-accounts-control/releases — signing certificate

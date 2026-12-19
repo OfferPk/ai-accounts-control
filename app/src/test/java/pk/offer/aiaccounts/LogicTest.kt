@@ -502,4 +502,70 @@ class LogicTest {
         cmd.accountId = "a2"
         assertEquals(CommandStatus.DONE, cmd.status)
     }
+
+    @Test
+    fun restoreDeletedAccountBringsBackCommands() {
+        val deleted = AppData(
+            accounts = mutableListOf(account("a1", "Claude 1")),
+            commands = mutableListOf(
+                command("c1", "a1", yesterday, CommandStatus.DONE),
+                command("c2", "a1", now),
+                command("c3", "other", now)
+            )
+        )
+        val data = AppData(accounts = mutableListOf(account("a9", "Gemini 1")))
+        val restored = Logic.restoreDeletedAccount(data, deleted)!!
+        assertEquals("Claude 1", restored.name)
+        assertEquals(2, data.accounts.size)
+        // Only this account's commands come back, in order, status kept.
+        assertEquals(listOf("c1", "c2"), data.commands.map { it.id })
+        assertEquals(CommandStatus.DONE, data.commands[0].status)
+        // Restoring the same copy again never duplicates the account.
+        Logic.restoreDeletedAccount(data, deleted)
+        assertEquals(2, data.accounts.size)
+        assertEquals(2, data.commands.size)
+        assertNull(Logic.restoreDeletedAccount(data, AppData()))
+    }
+
+    @Test
+    fun restoreDeletedAccountRenamesOnDuplicate() {
+        val data = AppData(
+            accounts = mutableListOf(
+                account("a2", "Claude 1"), account("a3", "claude 2")
+            )
+        )
+        val deleted = AppData(
+            accounts = mutableListOf(account("a1", "Claude 1")),
+            commands = mutableListOf(command("c1", "a1", now))
+        )
+        val restored = Logic.restoreDeletedAccount(data, deleted)!!
+        assertEquals("Claude 3", restored.name)
+        assertEquals(3, data.accounts.size)
+        assertEquals("a1", data.commands[0].accountId)
+    }
+
+    @Test
+    fun restoreDeletedCommandNeedsAccount() {
+        val data = AppData(accounts = mutableListOf(account("a1", "Claude 1")))
+        assertTrue(Logic.restoreDeletedCommand(data, command("c1", "a1", now)))
+        assertEquals(1, data.commands.size)
+        // Already back: no duplicate.
+        assertFalse(Logic.restoreDeletedCommand(data, command("c1", "a1", now)))
+        // Account gone: clear refusal, data unchanged.
+        assertFalse(Logic.restoreDeletedCommand(data, command("c2", "gone", now)))
+        assertEquals(1, data.commands.size)
+    }
+
+    @Test
+    fun backupReminderAndUndoWindowRules() {
+        val day = 24L * 60 * 60 * 1000
+        assertTrue(Logic.backupReminderDue(0L, now, accountCount = 1, snoozeUntil = 0L))
+        assertFalse(Logic.backupReminderDue(now - 6 * day, now, 1, 0L))
+        assertTrue(Logic.backupReminderDue(now - 7 * day, now, 1, 0L))
+        assertFalse(Logic.backupReminderDue(0L, now, 1, snoozeUntil = now + day))
+        assertFalse(Logic.backupReminderDue(0L, now, accountCount = 0, snoozeUntil = 0L))
+        assertFalse(Logic.undoSlotExpired(now - 29 * day, now))
+        assertTrue(Logic.undoSlotExpired(now - 31 * day, now))
+        assertTrue(Logic.undoSlotExpired(0L, now))
+    }
 }
