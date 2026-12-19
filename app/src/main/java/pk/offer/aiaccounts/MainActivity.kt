@@ -673,8 +673,8 @@ class MainActivity : Activity() {
     }
 
     private fun openAccount(account: Account) {
-        val url = Logic.normalizeUrl(account.url)
-        if (url.isNullOrEmpty()) {
+        val url = Logic.openUrlFor(account)
+        if (url == null) {
             toast(t.noLink)
             return
         }
@@ -966,14 +966,15 @@ class MainActivity : Activity() {
             .setTitle(t.addCommand)
             .setView(ScrollView(this).apply { addView(form) })
             .setPositiveButton(t.save, null)
+            .setNeutralButton(t.saveCopyOpen, null)
             .setNegativeButton(t.cancel, null)
             .create()
         dialog.show()
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+        fun saveCommand(copyAndOpenService: Boolean) {
             val commandText = textField.text.toString().trim()
             if (commandText.isEmpty()) {
                 toast(t.commandRequired)
-                return@setOnClickListener
+                return
             }
             val account = fixedAccount ?: ordered[accountSpinner!!.selectedItemPosition]
             val now = System.currentTimeMillis()
@@ -987,8 +988,16 @@ class MainActivity : Activity() {
             save()
             dialog.dismiss()
             render()
-            toast(t.commandSaved)
+            if (copyAndOpenService) {
+                copyAndOpen(account, commandText)
+            } else {
+                toast(t.commandSaved)
+            }
         }
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+            .setOnClickListener { saveCommand(false) }
+        dialog.getButton(AlertDialog.BUTTON_NEUTRAL)
+            .setOnClickListener { saveCommand(true) }
     }
 
     // ---------- commands tab ----------
@@ -1110,16 +1119,33 @@ class MainActivity : Activity() {
             ))
             if (account != null) {
                 card.addView(spacer(6))
-                card.addView(button(t.openService + " — " + account.name) { openAccount(account) })
+                card.addView(row(
+                    button(t.copyAndOpen, primary = true) {
+                        copyAndOpen(account, command.text)
+                    },
+                    button(t.openService + " — " + account.name) { openAccount(account) }
+                ))
             }
             content.addView(card)
         }
     }
 
-    private fun copyText(value: String) {
+    private fun copyText(value: String, showToast: Boolean = true) {
         val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         clipboard.setPrimaryClip(ClipData.newPlainText("command", value))
-        toast(t.copied)
+        if (showToast) toast(t.copied)
+    }
+
+    /** One button: copy the command, then open the account's service. */
+    private fun copyAndOpen(account: Account, commandText: String) {
+        copyText(commandText, showToast = false)
+        if (Logic.openUrlFor(account) == null) {
+            toast(t.copied)
+            toast(t.noLink)
+            return
+        }
+        toast(t.copiedAndOpened)
+        openAccount(account)
     }
 
     // ---------- activity tab ----------
@@ -1190,7 +1216,7 @@ class MainActivity : Activity() {
         about.addView(text(t.appName, 16f, pal.text, bold = true))
         about.addView(
             text(
-                t.versionLabel + " 1.0  ·  " + t.totalAccounts + ": " + stats.totalAccounts +
+                t.versionLabel + " 1.1  ·  " + t.totalAccounts + ": " + stats.totalAccounts +
                     "  ·  " + t.commands + ": " + data.commands.size,
                 13.5f, pal.muted
             )
