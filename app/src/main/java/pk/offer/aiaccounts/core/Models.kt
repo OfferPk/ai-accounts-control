@@ -25,7 +25,10 @@ data class Account(
     var state: AccountState,
     var creditNote: String,
     var creditLow: Boolean,
-    val createdAt: Long
+    val createdAt: Long,
+    /** When babar expects the credit back (epoch millis), 0 = no time set.
+     *  Manual only: the app cannot read a website's quota or reset time. */
+    var creditResetAt: Long = 0L
 )
 
 data class CommandItem(

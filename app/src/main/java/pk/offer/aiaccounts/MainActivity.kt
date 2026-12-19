@@ -108,6 +108,12 @@ class MainActivity : Activity() {
         render()
     }
 
+    override fun onResume() {
+        super.onResume()
+        // Refresh so a credit mark whose time passed while away clears itself.
+        if (::root.isInitialized) render()
+    }
+
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putInt("tab", tab.ordinal)
@@ -536,7 +542,7 @@ class MainActivity : Activity() {
                         Filter.ON -> account.isOn
                         Filter.OPEN -> account.isOn && account.state == AccountState.OPEN
                         Filter.PERMISSION -> account.state == AccountState.PERMISSION
-                        Filter.CREDIT_LOW -> account.creditLow
+                        Filter.CREDIT_LOW -> Logic.isCreditLow(account, System.currentTimeMillis())
                     }
                     val q = search.trim().lowercase()
                     val matchesSearch = q.isEmpty() ||
@@ -625,7 +631,8 @@ class MainActivity : Activity() {
 
         val chipRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         chipRow.addView(chip(stateLabel(account.state), stateColor(account.state)))
-        if (account.creditLow) {
+        val creditLowNow = Logic.isCreditLow(account, now)
+        if (creditLowNow) {
             chipRow.addView(spacer(6).apply {
                 layoutParams = LinearLayout.LayoutParams(dp(6), 1)
             })
@@ -653,6 +660,22 @@ class MainActivity : Activity() {
             card.addView(spacer(4))
             card.addView(text(t.creditNoteLabel + ": " + account.creditNote, 13.5f, pal.amber))
         }
+        val creditMinutes = Logic.creditMinutesLeft(account, now)
+        if (creditLowNow && creditMinutes != null) {
+            val leftText = if (creditMinutes >= 60) {
+                (creditMinutes / 60).toString() + "h " + (creditMinutes % 60).toString() + "m"
+            } else {
+                creditMinutes.toString() + "m"
+            }
+            card.addView(spacer(4))
+            card.addView(
+                text(
+                    t.creditBackAt + ": " + formatTime(account.creditResetAt) +
+                        "  (" + leftText + " " + t.creditLeft + ")",
+                    13.5f, pal.red
+                )
+            )
+        }
         card.addView(spacer(10))
         card.addView(row(
             button(t.openService, primary = true) { openAccount(account) },
@@ -662,10 +685,15 @@ class MainActivity : Activity() {
         card.addView(spacer(6))
         card.addView(row(
             button(t.edit) { showAccountDialog(account, null) },
-            button(if (account.creditLow) t.creditOkMark else t.creditLowMark, danger = account.creditLow) {
-                account.creditLow = !account.creditLow
-                act(AllTexts.urdu.actCreditLow, AllTexts.english.actCreditLow, account.name)
-                save(); render()
+            button(if (creditLowNow) t.creditOkMark else t.creditLowMark, danger = creditLowNow) {
+                if (creditLowNow) {
+                    account.creditLow = false
+                    account.creditResetAt = 0L
+                    act(AllTexts.urdu.actCreditLow, AllTexts.english.actCreditLow, account.name)
+                    save(); render()
+                } else {
+                    showCreditResetDialog(account)
+                }
             },
             button(t.delete, danger = true) { confirmDeleteAccount(account) }
         ))
@@ -686,6 +714,32 @@ class MainActivity : Activity() {
         } catch (e: Exception) {
             toast(t.cannotOpen)
         }
+    }
+
+    /** Mark credit low and optionally pick when it comes back; the mark then clears itself. */
+    private fun showCreditResetDialog(account: Account) {
+        val now = System.currentTimeMillis()
+        val labels = arrayOf(
+            t.creditResetNone, t.creditReset1h, t.creditReset3h,
+            t.creditResetTonight, t.creditResetTomorrow
+        )
+        val resetTimes = longArrayOf(
+            0L,
+            now + 60L * 60 * 1000,
+            now + 3L * 60 * 60 * 1000,
+            Logic.tonightResetAt(now),
+            Logic.tomorrowMorningResetAt(now)
+        )
+        dialogBuilder()
+            .setTitle(account.name + " — " + t.creditResetTitle)
+            .setItems(labels) { _, which ->
+                account.creditLow = true
+                account.creditResetAt = resetTimes[which]
+                act(AllTexts.urdu.actCreditLow, AllTexts.english.actCreditLow, account.name)
+                save(); render()
+            }
+            .setNegativeButton(t.cancel, null)
+            .show()
     }
 
     private fun showStateDialog(account: Account) {
@@ -849,7 +903,7 @@ class MainActivity : Activity() {
             text = t.creditLowCheck
             textSize = 14f
             setTextColor(pal.text)
-            isChecked = existing?.creditLow ?: false
+            isChecked = existing?.let { Logic.isCreditLow(it, System.currentTimeMillis()) } ?: false
         }
         form.addView(creditLowCheck)
         val onCheck = CheckBox(this).apply {
@@ -917,6 +971,12 @@ class MainActivity : Activity() {
                 existing.state = state
                 existing.creditNote = creditField.text.toString().trim()
                 existing.creditLow = creditLowCheck.isChecked
+                // A past reset time must not silently cancel a fresh mark.
+                if (!creditLowCheck.isChecked ||
+                    existing.creditResetAt <= System.currentTimeMillis()
+                ) {
+                    existing.creditResetAt = 0L
+                }
                 act(AllTexts.urdu.actAccountEdited, AllTexts.english.actAccountEdited, name)
             }
             save()
@@ -1216,7 +1276,7 @@ class MainActivity : Activity() {
         about.addView(text(t.appName, 16f, pal.text, bold = true))
         about.addView(
             text(
-                t.versionLabel + " 1.1  ·  " + t.totalAccounts + ": " + stats.totalAccounts +
+                t.versionLabel + " 1.2  ·  " + t.totalAccounts + ": " + stats.totalAccounts +
                     "  ·  " + t.commands + ": " + data.commands.size,
                 13.5f, pal.muted
             )

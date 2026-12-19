@@ -125,7 +125,15 @@ data class Texts(
     val creditLowMark: String,
     val creditOkMark: String,
     val customRequired: String,
-    val doneToday: String
+    val doneToday: String,
+    val creditResetTitle: String,
+    val creditResetNone: String,
+    val creditReset1h: String,
+    val creditReset3h: String,
+    val creditResetTonight: String,
+    val creditResetTomorrow: String,
+    val creditBackAt: String,
+    val creditLeft: String
 )
 
 object AllTexts {
@@ -253,7 +261,15 @@ object AllTexts {
         creditLowMark = "کریڈٹ کم لکھیں",
         creditOkMark = "کریڈٹ ٹھیک ہے",
         customRequired = "اپنی سروس کا نام لکھیں۔",
-        doneToday = "آج مکمل"
+        doneToday = "آج مکمل",
+        creditResetTitle = "کریڈٹ کب واپس آئے گا؟ وقت چن لیں، نشان خود ہٹ جائے گا۔",
+        creditResetNone = "وقت نہیں، صرف نشان لگائیں",
+        creditReset1h = "ایک گھنٹے بعد",
+        creditReset3h = "تین گھنٹے بعد",
+        creditResetTonight = "آج رات بارہ بجے",
+        creditResetTomorrow = "کل صبح نو بجے",
+        creditBackAt = "کریڈٹ واپس",
+        creditLeft = "باقی"
     )
 
     val english = Texts(
@@ -380,6 +396,14 @@ object AllTexts {
         creditLowMark = "Mark credit low",
         creditOkMark = "Credit is OK",
         customRequired = "Write your service name.",
-        doneToday = "Done today"
+        doneToday = "Done today",
+        creditResetTitle = "When will the credit come back? Pick a time and the mark clears itself.",
+        creditResetNone = "No time, just mark it",
+        creditReset1h = "In 1 hour",
+        creditReset3h = "In 3 hours",
+        creditResetTonight = "Tonight at midnight",
+        creditResetTomorrow = "Tomorrow 9 AM",
+        creditBackAt = "Credit back",
+        creditLeft = "left"
     )
 }

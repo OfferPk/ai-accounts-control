@@ -48,7 +48,7 @@ object Logic {
         onAccounts = data.accounts.count { it.isOn },
         openAccounts = data.accounts.count { it.isOn && it.state == AccountState.OPEN },
         permissionWaiting = data.accounts.count { it.isOn && it.state == AccountState.PERMISSION },
-        creditLowAccounts = data.accounts.count { it.creditLow },
+        creditLowAccounts = data.accounts.count { isCreditLow(it, now) },
         todayCommands = data.commands.count { isToday(it.createdAt, now) },
         activeCommands = data.commands.count { it.status != CommandStatus.DONE },
         doneToday = data.commands.count {
@@ -79,7 +79,7 @@ object Logic {
      */
     fun suggestBest(data: AppData, now: Long): Account? {
         val candidates = data.accounts.filter {
-            it.isOn && it.state == AccountState.OPEN && !it.creditLow
+            it.isOn && it.state == AccountState.OPEN && !isCreditLow(it, now)
         }
         if (candidates.isEmpty()) return null
         return candidates.sortedWith(
@@ -88,6 +88,38 @@ object Logic {
                 .thenBy { lastCommandAt(data, it.id) ?: 0L }
                 .thenBy { it.name.lowercase() }
         ).first()
+    }
+
+    // ---------- credit reset time (manual, babar's own estimate) ----------
+
+    /**
+     * True while the account counts as credit-low. When babar set a time for
+     * the credit to come back and that time has passed, the mark clears
+     * itself — no need to remember to unmark it.
+     */
+    fun isCreditLow(account: Account, now: Long): Boolean =
+        account.creditLow && (account.creditResetAt <= 0L || account.creditResetAt > now)
+
+    /** Minutes until the credit is expected back, or null when no future time is set. */
+    fun creditMinutesLeft(account: Account, now: Long): Long? {
+        if (!isCreditLow(account, now) || account.creditResetAt <= now) return null
+        return (account.creditResetAt - now + 59_999L) / 60_000L
+    }
+
+    /** Tonight at midnight (start of tomorrow). */
+    fun tonightResetAt(now: Long): Long {
+        val cal = Calendar.getInstance()
+        cal.timeInMillis = startOfDay(now)
+        cal.add(Calendar.DAY_OF_YEAR, 1)
+        return cal.timeInMillis
+    }
+
+    /** Tomorrow morning 9 o'clock. */
+    fun tomorrowMorningResetAt(now: Long): Long {
+        val cal = Calendar.getInstance()
+        cal.timeInMillis = tonightResetAt(now)
+        cal.set(Calendar.HOUR_OF_DAY, 9)
+        return cal.timeInMillis
     }
 
     // ---------- mutations ----------
