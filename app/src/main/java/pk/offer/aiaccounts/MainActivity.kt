@@ -469,6 +469,8 @@ class MainActivity : Activity() {
                 if (data.accounts.isEmpty()) toast(t.noAccountsTitle) else showCommandDialog(null)
             }
         ))
+        content.addView(spacer(8))
+        content.addView(button("+ " + t.bulkAdd) { showBulkAddDialog() })
         content.addView(spacer(12))
 
         if (data.accounts.isEmpty()) {
@@ -943,15 +945,17 @@ class MainActivity : Activity() {
                 return@setOnClickListener
             }
             val chosen = serviceSpinner.selectedItemPosition
-            val service = if (chosen < Services.presets.size) {
+            val typedService = if (chosen < Services.presets.size) {
                 Services.presets[chosen].name
             } else {
                 customField.text.toString().trim()
             }
-            if (service.isEmpty()) {
+            if (typedService.isEmpty()) {
                 toast(t.customRequired)
                 return@setOnClickListener
             }
+            // "claude" typed by hand becomes the preset's own name "Claude".
+            val service = Services.presetFor(typedService)?.name ?: typedService
             val state = states[stateSpinner.selectedItemPosition]
             if (existing == null) {
                 val account = Account(
@@ -984,6 +988,130 @@ class MainActivity : Activity() {
             render()
             toast(t.accountSaved)
         }
+    }
+
+    /** Add many accounts of one service at once, e.g. Claude 1..17. */
+    private fun showBulkAddDialog() {
+        val form = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(14), dp(18), dp(6))
+            setBackgroundColor(pal.bg)
+            layoutDirection = if (urdu) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
+        }
+        form.addView(text(t.bulkAddBody, 14f, pal.muted))
+        form.addView(spacer(10))
+        form.addView(text(t.service, 14f, pal.text, bold = true))
+        val presetNames = Services.presets.map { it.name } + t.customService
+        val serviceSpinner = spinnerOf(presetNames, 0)
+        form.addView(serviceSpinner)
+        form.addView(spacer(10))
+        val (customBox, customField) = formField(
+            t.customService, t.customServiceHint, ""
+        )
+        customBox.visibility = View.GONE
+        form.addView(customBox)
+        val (urlBox, urlField) = formField(
+            t.serviceLink, t.serviceLinkHint, Services.presets[0].url
+        )
+        urlField.textDirection = View.TEXT_DIRECTION_LTR
+        form.addView(urlBox)
+        var firstCallback = true
+        serviceSpinner.onItemSelectedListener =
+            object : android.widget.AdapterView.OnItemSelectedListener {
+                override fun onItemSelected(
+                    parent: android.widget.AdapterView<*>?, view: View?, pos: Int, id: Long
+                ) {
+                    if (firstCallback) {
+                        firstCallback = false
+                        return
+                    }
+                    customBox.visibility =
+                        if (pos >= Services.presets.size) View.VISIBLE else View.GONE
+                    if (pos < Services.presets.size) {
+                        val current = urlField.text.toString().trim()
+                        val isPresetUrl = Services.presets.any { it.url == current }
+                        if (current.isEmpty() || isPresetUrl) {
+                            urlField.setText(Services.presets[pos].url)
+                        }
+                    }
+                }
+
+                override fun onNothingSelected(parent: android.widget.AdapterView<*>?) {}
+            }
+        val (countBox, countField) = formField(t.bulkCount, t.bulkCountHint, "")
+        countField.inputType = InputType.TYPE_CLASS_NUMBER
+        form.addView(countBox)
+
+        val scroll = ScrollView(this).apply { addView(form) }
+        val dialog = dialogBuilder()
+            .setTitle(t.bulkAdd)
+            .setView(scroll)
+            .setPositiveButton(t.save, null)
+            .setNegativeButton(t.cancel, null)
+            .create()
+        dialog.show()
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            val chosen = serviceSpinner.selectedItemPosition
+            val typedService = if (chosen < Services.presets.size) {
+                Services.presets[chosen].name
+            } else {
+                customField.text.toString().trim()
+            }
+            if (typedService.isEmpty()) {
+                toast(t.customRequired)
+                return@setOnClickListener
+            }
+            // "claude" typed by hand becomes the preset's own name "Claude".
+            val service = Services.presetFor(typedService)?.name ?: typedService
+            val url = Logic.normalizeUrl(urlField.text.toString())
+            if (url == null) {
+                toast(t.linkInvalid)
+                return@setOnClickListener
+            }
+            val count = countField.text.toString().trim().toIntOrNull() ?: 0
+            val names = Logic.bulkAccountNames(
+                service, count, data.accounts.map { it.name }
+            )
+            if (names.isEmpty()) {
+                toast(t.bulkInvalid)
+                return@setOnClickListener
+            }
+            // Preview first, so a mistyped 50 instead of 5 is caught here.
+            val preview = if (names.size <= 4) {
+                names.joinToString(", ")
+            } else {
+                names.take(3).joinToString(", ") + ", ... , " + names.last()
+            }
+            dialogBuilder()
+                .setTitle(t.bulkAdd)
+                .setMessage(service + " × " + names.size + "\n" + preview)
+                .setPositiveButton(t.save) { _, _ -> createBulkAccounts(service, url, names) }
+                .setNegativeButton(t.cancel, null)
+                .show()
+            dialog.dismiss()
+        }
+    }
+
+    private fun createBulkAccounts(service: String, url: String, names: List<String>) {
+        val now = System.currentTimeMillis()
+        for (name in names) {
+            data.accounts.add(
+                Account(
+                    id = Logic.newId(), name = name, service = service, url = url,
+                    // ON but Closed: babar has not logged in yet, so the
+                    // state stays honest until he marks it Open himself.
+                    isOn = true, state = AccountState.CLOSED,
+                    creditNote = "", creditLow = false, createdAt = now
+                )
+            )
+        }
+        act(
+            AllTexts.urdu.actBulkAdded, AllTexts.english.actBulkAdded,
+            service + " × " + names.size
+        )
+        save()
+        render()
+        toast(t.bulkDone + " " + names.size)
     }
 
     // ---------- command form ----------
@@ -1276,7 +1404,7 @@ class MainActivity : Activity() {
         about.addView(text(t.appName, 16f, pal.text, bold = true))
         about.addView(
             text(
-                t.versionLabel + " 1.2  ·  " + t.totalAccounts + ": " + stats.totalAccounts +
+                t.versionLabel + " 1.3  ·  " + t.totalAccounts + ": " + stats.totalAccounts +
                     "  ·  " + t.commands + ": " + data.commands.size,
                 13.5f, pal.muted
             )
