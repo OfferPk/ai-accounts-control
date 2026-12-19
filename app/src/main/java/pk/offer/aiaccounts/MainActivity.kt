@@ -471,6 +471,10 @@ class MainActivity : Activity() {
         ))
         content.addView(spacer(8))
         content.addView(button("+ " + t.bulkAdd) { showBulkAddDialog() })
+        content.addView(spacer(8))
+        content.addView(button(t.bulkTasks, primary = true) {
+            if (data.accounts.isEmpty()) toast(t.noAccountsTitle) else showBulkTasksDialog()
+        })
         content.addView(spacer(12))
 
         if (data.accounts.isEmpty()) {
@@ -518,7 +522,10 @@ class MainActivity : Activity() {
                     text = label
                     textSize = 13f
                     isAllCaps = false
-                    minHeight = dp(44)
+                    minHeight = dp(48)
+                    minWidth = 0
+                    minimumWidth = 0
+                    setPadding(dp(2), dp(4), dp(2), dp(4))
                     background = rounded(if (selected) pal.accent else pal.chipBg, pal.cardEdge, 20)
                     setTextColor(if (selected) pal.onAccent else pal.text)
                     setOnClickListener { filter = value; render() }
@@ -543,7 +550,7 @@ class MainActivity : Activity() {
                         Filter.ALL -> true
                         Filter.ON -> account.isOn
                         Filter.OPEN -> account.isOn && account.state == AccountState.OPEN
-                        Filter.PERMISSION -> account.state == AccountState.PERMISSION
+                        Filter.PERMISSION -> account.isOn && account.state == AccountState.PERMISSION
                         Filter.CREDIT_LOW -> Logic.isCreditLow(account, System.currentTimeMillis())
                     }
                     val q = search.trim().lowercase()
@@ -560,7 +567,7 @@ class MainActivity : Activity() {
                                 AccountState.CLOSED -> 2
                             }
                         }
-                        .thenBy { it.name.lowercase() }
+                        .thenBy { Logic.naturalNameKey(it.name) }
                 )
                 if (shown.isEmpty()) {
                     listBox.addView(text(t.noMatch, 14f, pal.muted))
@@ -664,7 +671,14 @@ class MainActivity : Activity() {
         }
         val creditMinutes = Logic.creditMinutesLeft(account, now)
         if (creditLowNow && creditMinutes != null) {
-            val leftText = if (creditMinutes >= 60) {
+            val leftText = if (urdu) {
+                if (creditMinutes >= 60) {
+                    (creditMinutes / 60).toString() + " گھنٹہ " +
+                        (creditMinutes % 60).toString() + " منٹ"
+                } else {
+                    creditMinutes.toString() + " منٹ"
+                }
+            } else if (creditMinutes >= 60) {
                 (creditMinutes / 60).toString() + "h " + (creditMinutes % 60).toString() + "m"
             } else {
                 creditMinutes.toString() + "m"
@@ -702,19 +716,21 @@ class MainActivity : Activity() {
         return card
     }
 
-    private fun openAccount(account: Account) {
+    private fun openAccount(account: Account, showToast: Boolean = true): Boolean {
         val url = Logic.openUrlFor(account)
         if (url == null) {
-            toast(t.noLink)
-            return
+            if (showToast) toast(t.noLink)
+            return false
         }
-        try {
+        return try {
             startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
             act(AllTexts.urdu.actOpened, AllTexts.english.actOpened, account.name)
             save()
-            toast(t.openedNote)
+            if (showToast) toast(t.openedNote)
+            true
         } catch (e: Exception) {
-            toast(t.cannotOpen)
+            if (showToast) toast(t.cannotOpen)
+            false
         }
     }
 
@@ -939,6 +955,15 @@ class MainActivity : Activity() {
                 toast(t.nameRequired)
                 return@setOnClickListener
             }
+            val nameKey = name.replace(Regex("\\s+"), " ").lowercase()
+            val duplicate = data.accounts.any { other ->
+                other.id != existing?.id &&
+                    other.name.trim().replace(Regex("\\s+"), " ").lowercase() == nameKey
+            }
+            if (duplicate) {
+                toast(t.nameTaken)
+                return@setOnClickListener
+            }
             val url = Logic.normalizeUrl(urlField.text.toString())
             if (url == null) {
                 toast(t.linkInvalid)
@@ -1114,6 +1139,81 @@ class MainActivity : Activity() {
         toast(t.bulkDone + " " + names.size)
     }
 
+    /** Share many tasks out at once, one per line, to the best free accounts. */
+    private fun showBulkTasksDialog() {
+        val form = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(14), dp(18), dp(6))
+            setBackgroundColor(pal.bg)
+            layoutDirection = if (urdu) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
+        }
+        form.addView(text(t.bulkTasksBody, 14f, pal.muted))
+        form.addView(spacer(10))
+        form.addView(text(t.service, 14f, pal.text, bold = true))
+        val services = data.accounts.map { it.service }
+            .filter { it.isNotBlank() }
+            .distinctBy { it.lowercase() }
+            .sortedBy { it.lowercase() }
+        val serviceSpinner = spinnerOf(listOf(t.allServices) + services, 0)
+        form.addView(serviceSpinner)
+        form.addView(spacer(10))
+        val (linesBox, linesField) = formField(t.taskLines, t.taskLinesHint, "", multi = true)
+        linesField.minLines = 5
+        form.addView(linesBox)
+
+        val dialog = dialogBuilder()
+            .setTitle(t.bulkTasks)
+            .setView(ScrollView(this).apply { addView(form) })
+            .setPositiveButton(t.save, null)
+            .setNegativeButton(t.cancel, null)
+            .create()
+        dialog.show()
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            val tasks = Logic.parseTaskLines(linesField.text.toString())
+            if (tasks.isEmpty()) {
+                toast(t.commandRequired)
+                return@setOnClickListener
+            }
+            val chosen = serviceSpinner.selectedItemPosition
+            val service = if (chosen == 0) null else services[chosen - 1]
+            val plan = Logic.distributeTasks(
+                data, tasks, service, System.currentTimeMillis()
+            )
+            val preview = plan.joinToString("\n") { (task, account) ->
+                "• " + task + "  —  " + (account?.name ?: t.bulkTasksNoAccount)
+            }
+            val assigned = plan.count { it.second != null }
+            dialogBuilder()
+                .setTitle(t.bulkTasks)
+                .setMessage(t.bulkTasksPreview + "\n" + preview)
+                .setPositiveButton(t.save) { _, _ ->
+                    val now = System.currentTimeMillis()
+                    for ((task, account) in plan) {
+                        if (account == null) continue
+                        data.commands.add(
+                            CommandItem(
+                                id = Logic.newId(), accountId = account.id,
+                                text = task, status = CommandStatus.PENDING,
+                                createdAt = now, updatedAt = now
+                            )
+                        )
+                    }
+                    if (assigned > 0) {
+                        act(
+                            AllTexts.urdu.actBulkTasks, AllTexts.english.actBulkTasks,
+                            assigned.toString()
+                        )
+                        save()
+                    }
+                    render()
+                    toast(t.bulkTasksDone + " " + assigned + " / " + tasks.size)
+                }
+                .setNegativeButton(t.cancel, null)
+                .show()
+            dialog.dismiss()
+        }
+    }
+
     // ---------- command form ----------
 
     private fun showCommandDialog(fixedAccount: Account?) {
@@ -1128,7 +1228,7 @@ class MainActivity : Activity() {
             layoutDirection = if (urdu) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
         }
         val ordered = data.accounts.sortedWith(
-            compareByDescending<Account> { it.isOn }.thenBy { it.name.lowercase() }
+            compareByDescending<Account> { it.isOn }.thenBy { Logic.naturalNameKey(it.name) }
         )
         var accountSpinner: Spinner? = null
         if (fixedAccount == null) {
@@ -1169,7 +1269,13 @@ class MainActivity : Activity() {
             data.commands.add(
                 CommandItem(
                     id = Logic.newId(), accountId = account.id, text = commandText,
-                    status = CommandStatus.PENDING, createdAt = now, updatedAt = now
+                    // Copied and opened at once means the work has started.
+                    status = if (copyAndOpenService) {
+                        CommandStatus.RUNNING
+                    } else {
+                        CommandStatus.PENDING
+                    },
+                    createdAt = now, updatedAt = now
                 )
             )
             act(AllTexts.urdu.actCommandAdded, AllTexts.english.actCommandAdded, account.name)
@@ -1193,6 +1299,10 @@ class MainActivity : Activity() {
     private fun renderCommands() {
         content.addView(button("+ " + t.addCommand, primary = true) {
             if (data.accounts.isEmpty()) toast(t.noAccountsTitle) else showCommandDialog(null)
+        })
+        content.addView(spacer(8))
+        content.addView(button(t.bulkTasks) {
+            if (data.accounts.isEmpty()) toast(t.noAccountsTitle) else showBulkTasksDialog()
         })
         content.addView(spacer(10))
 
@@ -1309,6 +1419,15 @@ class MainActivity : Activity() {
                 card.addView(spacer(6))
                 card.addView(row(
                     button(t.copyAndOpen, primary = true) {
+                        if (command.status == CommandStatus.PENDING) {
+                            command.status = CommandStatus.RUNNING
+                            command.updatedAt = System.currentTimeMillis()
+                            act(
+                                AllTexts.urdu.actCommandStarted,
+                                AllTexts.english.actCommandStarted, account.name
+                            )
+                            save()
+                        }
                         copyAndOpen(account, command.text)
                     },
                     button(t.openService + " — " + account.name) { openAccount(account) }
@@ -1329,11 +1448,14 @@ class MainActivity : Activity() {
         copyText(commandText, showToast = false)
         if (Logic.openUrlFor(account) == null) {
             toast(t.copied)
-            toast(t.noLink)
             return
         }
-        toast(t.copiedAndOpened)
-        openAccount(account)
+        // One message only: success or failure, never both.
+        if (openAccount(account, showToast = false)) {
+            toast(t.copiedAndOpened)
+        } else {
+            toast(t.cannotOpen)
+        }
     }
 
     // ---------- activity tab ----------
@@ -1404,7 +1526,7 @@ class MainActivity : Activity() {
         about.addView(text(t.appName, 16f, pal.text, bold = true))
         about.addView(
             text(
-                t.versionLabel + " 1.3  ·  " + t.totalAccounts + ": " + stats.totalAccounts +
+                t.versionLabel + " 1.4  ·  " + t.totalAccounts + ": " + stats.totalAccounts +
                     "  ·  " + t.commands + ": " + data.commands.size,
                 13.5f, pal.muted
             )
@@ -1491,7 +1613,18 @@ class MainActivity : Activity() {
             REQUEST_IMPORT -> {
                 val text = try {
                     contentResolver.openInputStream(uri)?.use { input ->
-                        input.readBytes().toString(Charsets.UTF_8)
+                        // Cap the read so a huge wrong file cannot kill the app;
+                        // a real backup of this app is far below this size.
+                        val limit = 5 * 1024 * 1024
+                        val buffer = ByteArray(limit + 1)
+                        var read = 0
+                        while (read <= limit) {
+                            val n = input.read(buffer, read, buffer.size - read)
+                            if (n < 0) break
+                            read += n
+                        }
+                        if (read > limit) null
+                        else String(buffer, 0, read, Charsets.UTF_8)
                     }
                 } catch (e: Exception) {
                     null
