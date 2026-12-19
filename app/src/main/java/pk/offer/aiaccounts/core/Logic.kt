@@ -254,6 +254,21 @@ object Logic {
     fun isValidAccountName(name: String): Boolean = name.trim().isNotEmpty()
 
     /**
+     * Settings "about" line. The version number comes from the installed
+     * package, never a hand-written copy that can go stale; when it cannot
+     * be read the number is left out rather than guessed.
+     */
+    fun versionLine(
+        versionLabel: String, versionName: String?,
+        totalLabel: String, totalAccounts: Int,
+        commandsLabel: String, commandCount: Int
+    ): String {
+        val version = versionName?.trim().orEmpty()
+        val head = if (version.isEmpty()) versionLabel else "$versionLabel $version"
+        return "$head  ·  $totalLabel: $totalAccounts  ·  $commandsLabel: $commandCount"
+    }
+
+    /**
      * The link to open for an account, or null when it has no usable link.
      * Used by the one-button "write command, copy, open service" flow.
      */

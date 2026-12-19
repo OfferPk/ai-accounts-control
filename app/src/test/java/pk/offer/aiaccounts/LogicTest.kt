@@ -651,4 +651,60 @@ class LogicTest {
             assertTrue(t.openService.length <= 12)
         }
     }
+
+    @Test
+    fun urduAndEnglishTextsStayInStep() {
+        val urduFields = AllTexts.urdu.javaClass.declaredFields
+            .filter { it.type == String::class.java }
+        val englishFields = AllTexts.english.javaClass.declaredFields
+            .filter { it.type == String::class.java }
+        assertEquals(urduFields.size, englishFields.size)
+        assertTrue(urduFields.size > 100)
+        var urduLetters = 0
+        var latinLetters = 0
+        for (field in urduFields) {
+            field.isAccessible = true
+            val value = field.get(AllTexts.urdu) as String
+            assertTrue(field.name, value.isNotBlank())
+            urduLetters += value.count { it in '\u0600'..'\u06FF' }
+            latinLetters += value.count { it in 'a'..'z' || it in 'A'..'Z' }
+        }
+        for (field in englishFields) {
+            field.isAccessible = true
+            assertTrue(field.name, (field.get(AllTexts.english) as String).isNotBlank())
+        }
+        // Salees Urdu: the Urdu set really is Urdu script, not Roman.
+        assertTrue(urduLetters > latinLetters * 4)
+        // One term, one meaning (v1.10 wording fixes).
+        assertEquals(AllTexts.urdu.filterPermission, AllTexts.urdu.permissionWaiting)
+        assertEquals(AllTexts.urdu.statePermission, AllTexts.urdu.permissionWaiting)
+        assertEquals("تمام سروسز", AllTexts.urdu.allServices)
+    }
+
+    @Test
+    fun versionLineUsesInstalledVersionAndNeverGuesses() {
+        assertEquals(
+            "ورژن 1.10  ·  کل اکاؤنٹس: 17  ·  کمانڈ: 42",
+            Logic.versionLine("ورژن", "1.10", "کل اکاؤنٹس", 17, "کمانڈ", 42)
+        )
+        assertEquals(
+            "Version  ·  Total accounts: 0  ·  Commands: 0",
+            Logic.versionLine("Version", null, "Total accounts", 0, "Commands", 0)
+        )
+        assertEquals(
+            "Version  ·  Total accounts: 0  ·  Commands: 0",
+            Logic.versionLine("Version", "  ", "Total accounts", 0, "Commands", 0)
+        )
+    }
+
+    @Test
+    fun linkInvalidTextMatchesWhatTheAppAccepts() {
+        // A bare website name is accepted, so the message must say so
+        // instead of demanding a full https link.
+        assertEquals("https://claude.ai", Logic.normalizeUrl("claude.ai"))
+        assertTrue(AllTexts.urdu.linkInvalid.contains("ویب سائٹ کا نام"))
+        assertTrue(AllTexts.english.linkInvalid.contains("website name"))
+        assertTrue(AllTexts.urdu.deleteAllBody.contains("واپس لانے والی نقلیں"))
+        assertTrue(AllTexts.english.deleteAllBody.contains("undo copies"))
+    }
 }

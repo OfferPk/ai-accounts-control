@@ -44,7 +44,8 @@ so a new version installs over the old one and your data stays.
 - One tap opens the service website/app so you log in and approve
   permission yourself.
 - Recent activity list, search and filters, salees Urdu + English,
-  dark/light, one-hand use, 360px clean.
+  dark/light, one-hand use, laid out by code measurement for small
+  (360px) screens — phone test still pending, so no clean-screen claim yet.
 - Backup: export/share or save a JSON file, and restore it later. A restore
   first shows the backup date and exactly how many broken rows will be
   skipped, keeps a snapshot of the current data so the restore can be

@@ -462,6 +462,14 @@ class MainActivity : Activity() {
         layoutParams = LinearLayout.LayoutParams(1, dp(heightDp))
     }
 
+    /** Version of the installed package; null when it cannot be read. */
+    private fun installedVersionName(): String? = try {
+        @Suppress("DEPRECATION")
+        packageManager.getPackageInfo(packageName, 0).versionName
+    } catch (e: Exception) {
+        null
+    }
+
     private fun toast(message: String) =
         Toast.makeText(this, message, Toast.LENGTH_LONG).show()
 
@@ -2276,8 +2284,11 @@ class MainActivity : Activity() {
         about.addView(text(t.appName, 16f, pal.text, bold = true))
         about.addView(
             text(
-                t.versionLabel + " 1.9  ·  " + t.totalAccounts + ": " + stats.totalAccounts +
-                    "  ·  " + t.commands + ": " + data.commands.size,
+                Logic.versionLine(
+                    t.versionLabel, installedVersionName(),
+                    t.totalAccounts, stats.totalAccounts,
+                    t.commands, data.commands.size
+                ),
                 13.5f, pal.muted
             )
         )
