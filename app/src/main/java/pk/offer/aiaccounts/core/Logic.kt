@@ -462,4 +462,80 @@ object Logic {
         if (now < snoozeUntil) return false
         return lastBackupAt <= 0L || now - lastBackupAt >= BACKUP_REMINDER_MS
     }
+
+    // ---------- shape / one-hand helpers (v1.9) ----------
+
+    /** WCAG contrast ratio between two ARGB colours, 1.0 to 21.0. */
+    fun contrastRatio(first: Int, second: Int): Double {
+        fun luminance(color: Int): Double {
+            fun channel(value: Int): Double {
+                val c = value / 255.0
+                return if (c <= 0.03928) c / 12.92
+                else Math.pow((c + 0.055) / 1.055, 2.4)
+            }
+            return 0.2126 * channel((color shr 16) and 0xFF) +
+                0.7152 * channel((color shr 8) and 0xFF) +
+                0.0722 * channel(color and 0xFF)
+        }
+        val a = luminance(first)
+        val b = luminance(second)
+        return (maxOf(a, b) + 0.05) / (minOf(a, b) + 0.05)
+    }
+
+    /**
+     * What the screen shows that can change by itself while babar is away:
+     * effective credit-low marks, the backup reminder, undo slot expiry,
+     * and today's numbers. onResume repaints only when this changes, so
+     * coming back from the browser keeps search focus and keyboard.
+     */
+    fun resumeSignature(
+        data: AppData, now: Long,
+        lastBackupAt: Long, snoozeUntil: Long,
+        deletedAccountAt: Long, deletedCommandAt: Long
+    ): String {
+        // Credit state plus the minutes-left shown on the card, the
+        // newest activity and last-opened times: opening a service and
+        // coming back must show fresh numbers, not yesterday's card.
+        val credit = data.accounts.joinToString(",") {
+            if (isCreditLow(it, now)) {
+                "1:" + (creditMinutesLeft(it, now) ?: -1L)
+            } else "0"
+        } + "|" + (data.activity.firstOrNull()?.at ?: 0L) +
+            "|" + (data.accounts.maxOfOrNull { it.lastOpenedAt } ?: 0L)
+        val reminder = backupReminderDue(
+            lastBackupAt, now, data.accounts.size, snoozeUntil
+        )
+        val undoAccount = deletedAccountAt > 0L &&
+            !undoSlotExpired(deletedAccountAt, now)
+        val undoCommand = deletedCommandAt > 0L &&
+            !undoSlotExpired(deletedCommandAt, now)
+        return credit + "|" + reminder + "|" + undoAccount + "|" +
+            undoCommand + "|" + startOfDay(now)
+    }
+}
+
+/** App colours in one place so tests can prove every text pair is readable. */
+data class PaletteColors(
+    val bg: Int, val card: Int, val cardEdge: Int, val text: Int,
+    val muted: Int, val accent: Int, val onAccent: Int, val green: Int,
+    val amber: Int, val red: Int, val chipBg: Int
+) {
+    companion object {
+        val dark = PaletteColors(
+            bg = 0xFF0C1210.toInt(), card = 0xFF16201C.toInt(),
+            cardEdge = 0xFF26352E.toInt(), text = 0xFFF2F5F3.toInt(),
+            muted = 0xFFA7B5AE.toInt(), accent = 0xFF17875C.toInt(),
+            onAccent = 0xFFFFFFFF.toInt(), green = 0xFF2FBF7F.toInt(),
+            amber = 0xFFF2B544.toInt(), red = 0xFFF26D6D.toInt(),
+            chipBg = 0xFF22312A.toInt()
+        )
+        val light = PaletteColors(
+            bg = 0xFFF4F7F5.toInt(), card = 0xFFFFFFFF.toInt(),
+            cardEdge = 0xFFD8E2DC.toInt(), text = 0xFF14201A.toInt(),
+            muted = 0xFF5A6B62.toInt(), accent = 0xFF0D764C.toInt(),
+            onAccent = 0xFFFFFFFF.toInt(), green = 0xFF0D764C.toInt(),
+            amber = 0xFF8F5E00.toInt(), red = 0xFFC0392B.toInt(),
+            chipBg = 0xFFE4EDE8.toInt()
+        )
+    }
 }

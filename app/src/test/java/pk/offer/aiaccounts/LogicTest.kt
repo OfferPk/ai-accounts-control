@@ -12,6 +12,7 @@ import pk.offer.aiaccounts.core.AppData
 import pk.offer.aiaccounts.core.CommandItem
 import pk.offer.aiaccounts.core.CommandStatus
 import pk.offer.aiaccounts.core.Logic
+import pk.offer.aiaccounts.core.PaletteColors
 import pk.offer.aiaccounts.core.Services
 
 class LogicTest {
@@ -567,5 +568,87 @@ class LogicTest {
         assertFalse(Logic.undoSlotExpired(now - 29 * day, now))
         assertTrue(Logic.undoSlotExpired(now - 31 * day, now))
         assertTrue(Logic.undoSlotExpired(0L, now))
+    }
+
+    @Test
+    fun everyTextColourPairIsReadable() {
+        // v1.9 shape batch: every text colour on every surface it sits on
+        // must reach the 4.5 readability line, dark and light both.
+        for (pal in listOf(PaletteColors.dark, PaletteColors.light)) {
+            val foregrounds = listOf(pal.text, pal.muted, pal.green, pal.amber, pal.red)
+            val backgrounds = listOf(pal.bg, pal.card, pal.chipBg)
+            for (fg in foregrounds) {
+                for (bg in backgrounds) {
+                    assertTrue(
+                        "contrast " + Logic.contrastRatio(fg, bg),
+                        Logic.contrastRatio(fg, bg) >= 4.5
+                    )
+                }
+            }
+            assertTrue(Logic.contrastRatio(pal.onAccent, pal.accent) >= 4.5)
+        }
+        assertEquals(21.0, Logic.contrastRatio(0xFF000000.toInt(), 0xFFFFFFFF.toInt()), 0.01)
+    }
+
+    @Test
+    fun resumeSignatureChangesOnlyWhenScreenMustRepaint() {
+        val day = 24L * 60 * 60 * 1000
+        val account = account("a1", "Claude 1", creditLow = true)
+            .copy(creditResetAt = now + 60L * 60 * 1000)
+        val data = AppData(accounts = mutableListOf(account))
+        val before = Logic.resumeSignature(data, now, now, 0L, 0L, 0L)
+        // Same state at the same moment: no repaint, search focus kept.
+        assertEquals(
+            before,
+            Logic.resumeSignature(data, now, now, 0L, 0L, 0L)
+        )
+        // Opening a service updates last-opened/activity: repaint.
+        val opened = AppData(
+            accounts = mutableListOf(account.copy(lastOpenedAt = now))
+        )
+        assertTrue(
+            before != Logic.resumeSignature(opened, now, now, 0L, 0L, 0L)
+        )
+        // Credit time passed while away: repaint so the mark clears.
+        assertTrue(
+            before != Logic.resumeSignature(
+                data, now + 2L * 60 * 60 * 1000, now, 0L, 0L, 0L
+            )
+        )
+        // Backup reminder becomes due, and an undo slot expires.
+        assertTrue(
+            before != Logic.resumeSignature(data, now, now - 8 * day, 0L, 0L, 0L)
+        )
+        assertTrue(
+            Logic.resumeSignature(data, now, now, 0L, now - day, 0L) !=
+                Logic.resumeSignature(data, now, now, 0L, now - 31 * day, 0L)
+        )
+        // A new day changes today's numbers.
+        assertTrue(
+            before != Logic.resumeSignature(data, now + day, now + day, 0L, 0L, 0L)
+        )
+    }
+
+    @Test
+    fun shortLabelsStayShortForSmallScreen() {
+        // Filter, nav and stat labels must fit 360px without breaking
+        // unevenly; card action labels stay one short phrase.
+        for (t in listOf(AllTexts.urdu, AllTexts.english)) {
+            val filters = listOf(
+                t.filterAll, t.filterOn, t.filterOpen,
+                t.filterPermission, t.filterCreditLow
+            )
+            assertTrue(filters.all { it.length <= 12 })
+            val nav = listOf(t.dashboard, t.commands, t.activity, t.settings)
+            assertTrue(nav.all { it.length <= 10 })
+            val stats = listOf(
+                t.totalAccounts, t.onAccounts, t.openAccounts,
+                t.permissionWaiting, t.todayCommands, t.creditLowCount
+            )
+            assertTrue(stats.all { it.length <= 18 })
+            assertTrue(t.creditLowMark.length <= 12)
+            assertTrue(t.creditOkMark.length <= 12)
+            assertTrue(t.openService.length <= 12)
+        }
     }
 }
