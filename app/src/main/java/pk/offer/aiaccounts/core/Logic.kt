@@ -68,8 +68,22 @@ object Logic {
     fun activeCountFor(data: AppData, accountId: String): Int =
         commandsFor(data, accountId).count { it.status != CommandStatus.DONE }
 
+    /** Last activity on an account: newest of command created/updated times. */
     fun lastCommandAt(data: AppData, accountId: String): Long? =
-        commandsFor(data, accountId).maxOfOrNull { it.createdAt }
+        commandsFor(data, accountId).maxOfOrNull { maxOf(it.createdAt, it.updatedAt) }
+
+    /**
+     * Sort key so "Claude 2" comes before "Claude 10": the trailing number
+     * is padded, the rest compares as text. Names without a number sort
+     * by their full text.
+     */
+    fun naturalNameKey(name: String): String {
+        val trimmed = name.trim().lowercase()
+        val digits = trimmed.takeLastWhile { it.isDigit() }
+        if (digits.isEmpty()) return trimmed
+        val base = trimmed.dropLast(digits.length)
+        return base + digits.padStart(10, '0')
+    }
 
     /**
      * "Best free account" for the next task, computed ONLY from babar's own
@@ -86,7 +100,7 @@ object Logic {
             compareBy<Account> { activeCountFor(data, it.id) }
                 .thenBy { todayCountFor(data, it.id, now) }
                 .thenBy { lastCommandAt(data, it.id) ?: 0L }
-                .thenBy { it.name.lowercase() }
+                .thenBy { naturalNameKey(it.name) }
         ).first()
     }
 
@@ -165,6 +179,51 @@ object Logic {
             number++
         }
         return names
+    }
+
+    // ---------- bulk task distribution ----------
+
+    const val MAX_BULK_TASKS = 20
+
+    /** One task per line; blank lines are dropped, at most [MAX_BULK_TASKS]. */
+    fun parseTaskLines(raw: String): List<String> =
+        raw.lines().map { it.trim() }.filter { it.isNotEmpty() }.take(MAX_BULK_TASKS)
+
+    /**
+     * Hands each task to the best free account, one by one, counting the
+     * tasks already handed out in this round so the load spreads instead of
+     * piling onto one account. Only ON, open, credit-not-low accounts count,
+     * optionally of one service. A task with no free account gets null —
+     * it is never silently dropped or forced onto a busy/closed account.
+     * Pure: does not mutate [data]; the caller saves the previewed result.
+     */
+    fun distributeTasks(
+        data: AppData,
+        tasks: List<String>,
+        service: String?,
+        now: Long
+    ): List<Pair<String, Account?>> {
+        val extraLoad = mutableMapOf<String, Int>()
+        return tasks.map { task ->
+            val candidates = data.accounts.filter { account ->
+                account.isOn && account.state == AccountState.OPEN &&
+                    !isCreditLow(account, now) &&
+                    (service.isNullOrBlank() ||
+                        account.service.equals(service.trim(), ignoreCase = true))
+            }
+            val chosen = candidates.sortedWith(
+                compareBy<Account> {
+                    activeCountFor(data, it.id) + (extraLoad[it.id] ?: 0)
+                }
+                    .thenBy { todayCountFor(data, it.id, now) + (extraLoad[it.id] ?: 0) }
+                    .thenBy { lastCommandAt(data, it.id) ?: 0L }
+                    .thenBy { naturalNameKey(it.name) }
+            ).firstOrNull()
+            if (chosen != null) {
+                extraLoad[chosen.id] = (extraLoad[chosen.id] ?: 0) + 1
+            }
+            task to chosen
+        }
     }
 
     // ---------- validation ----------

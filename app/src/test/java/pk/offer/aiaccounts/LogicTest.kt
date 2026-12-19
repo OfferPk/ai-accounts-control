@@ -282,6 +282,81 @@ class LogicTest {
     }
 
     @Test
+    fun bulkTasksSpreadLoadAcrossFreeAccounts() {
+        val data = AppData(
+            accounts = mutableListOf(
+                account("a1", "Claude 1"),
+                account("a2", "Claude 2"),
+                account("a3", "Claude 3")
+            ),
+            commands = mutableListOf(command("c1", "a1", now, CommandStatus.RUNNING))
+        )
+        val plan = Logic.distributeTasks(
+            data, listOf("task one", "task two", "task three", "task four"), null, now
+        )
+        assertEquals(4, plan.size)
+        // a1 already busy, so the first tasks go to a2/a3, then load balances.
+        assertEquals("a2", plan[0].second?.id)
+        assertEquals("a3", plan[1].second?.id)
+        val counts = plan.mapNotNull { it.second?.id }.groupingBy { it }.eachCount()
+        assertTrue(counts.values.all { it <= 2 })
+        assertEquals(4, counts.values.sum())
+        // Pure function: nothing was added to the data itself.
+        assertEquals(1, data.commands.size)
+    }
+
+    @Test
+    fun bulkTasksSkipUnreadyAndRespectService() {
+        val gemini = account("g1", "Gemini 1").apply { service = "Gemini" }
+        val data = AppData(
+            accounts = mutableListOf(
+                account("off", on = false),
+                account("closed", state = AccountState.CLOSED),
+                account("perm", state = AccountState.PERMISSION),
+                account("low", creditLow = true),
+                gemini
+            )
+        )
+        // Only the Gemini account is ready, and only for Gemini tasks.
+        val plan = Logic.distributeTasks(data, listOf("one", "two"), "gemini", now)
+        assertEquals("g1", plan[0].second?.id)
+        assertEquals("g1", plan[1].second?.id)
+        val claudePlan = Logic.distributeTasks(data, listOf("one"), "Claude", now)
+        assertNull(claudePlan[0].second)
+    }
+
+    @Test
+    fun taskLinesDropBlanksAndCapCount() {
+        assertEquals(
+            listOf("first", "second"),
+            Logic.parseTaskLines("  first  \n\nsecond\n   \n")
+        )
+        val many = (1..50).joinToString("\n") { "task $it" }
+        assertEquals(Logic.MAX_BULK_TASKS, Logic.parseTaskLines(many).size)
+        assertTrue(Logic.parseTaskLines("  \n\n").isEmpty())
+    }
+
+    @Test
+    fun naturalNameOrderPutsTwoBeforeTen() {
+        val names = listOf("Claude 10", "Claude 2", "Claude 1", "Claude 17", "Gemini 1")
+        assertEquals(
+            listOf("Claude 1", "Claude 2", "Claude 10", "Claude 17", "Gemini 1"),
+            names.sortedBy { Logic.naturalNameKey(it) }
+        )
+    }
+
+    @Test
+    fun lastCommandUsesLatestUpdateTime() {
+        val data = AppData(
+            accounts = mutableListOf(account("a1")),
+            commands = mutableListOf(
+                CommandItem("c1", "a1", "old task", CommandStatus.DONE, yesterday, now)
+            )
+        )
+        assertEquals(now, Logic.lastCommandAt(data, "a1"))
+    }
+
+    @Test
     fun urduAndEnglishTextsAreCompleteAndDifferent() {
         val urduFields = AllTexts.urdu.javaClass.declaredFields
             .filter { it.type == String::class.java }

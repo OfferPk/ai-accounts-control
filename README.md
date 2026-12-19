@@ -29,6 +29,8 @@ so a new version installs over the old one and your data stays.
   names are made for you (Claude 1, Claude 2, ...), skipping existing names.
 - Add / edit / delete accounts. Services: Claude, Gemini, ChatGPT, Copilot,
   Perplexity, DeepSeek, Grok, Meta AI — or write your own service and link.
+- Share out many tasks at once: write one task per line and each task goes
+  to the best free account, load spread across accounts, preview first.
 - Commands: write a task, assign it to an account, mark it running / done,
   copy it to paste into the service. One button saves the command, copies
   it and opens the service.
