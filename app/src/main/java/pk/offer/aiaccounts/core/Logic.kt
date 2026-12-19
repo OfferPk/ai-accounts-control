@@ -1,0 +1,140 @@
+package pk.offer.aiaccounts.core
+
+import java.util.Calendar
+import java.util.UUID
+
+/** Pure logic: dashboard numbers, suggestion, validation. Fully unit-tested. */
+object Logic {
+
+    const val MAX_ACTIVITY = 200
+
+    fun newId(): String = UUID.randomUUID().toString()
+
+    // ---------- dates ----------
+
+    fun startOfDay(millis: Long): Long {
+        val cal = Calendar.getInstance()
+        cal.timeInMillis = millis
+        cal.set(Calendar.HOUR_OF_DAY, 0)
+        cal.set(Calendar.MINUTE, 0)
+        cal.set(Calendar.SECOND, 0)
+        cal.set(Calendar.MILLISECOND, 0)
+        return cal.timeInMillis
+    }
+
+    fun isToday(millis: Long, now: Long): Boolean {
+        val start = startOfDay(now)
+        val cal = Calendar.getInstance()
+        cal.timeInMillis = start
+        cal.add(Calendar.DAY_OF_YEAR, 1)
+        return millis >= start && millis < cal.timeInMillis
+    }
+
+    // ---------- dashboard numbers ----------
+
+    data class Stats(
+        val totalAccounts: Int,
+        val onAccounts: Int,
+        val openAccounts: Int,
+        val permissionWaiting: Int,
+        val creditLowAccounts: Int,
+        val todayCommands: Int,
+        val activeCommands: Int,
+        val doneToday: Int
+    )
+
+    fun stats(data: AppData, now: Long): Stats = Stats(
+        totalAccounts = data.accounts.size,
+        onAccounts = data.accounts.count { it.isOn },
+        openAccounts = data.accounts.count { it.isOn && it.state == AccountState.OPEN },
+        permissionWaiting = data.accounts.count { it.isOn && it.state == AccountState.PERMISSION },
+        creditLowAccounts = data.accounts.count { it.creditLow },
+        todayCommands = data.commands.count { isToday(it.createdAt, now) },
+        activeCommands = data.commands.count { it.status != CommandStatus.DONE },
+        doneToday = data.commands.count {
+            it.status == CommandStatus.DONE && isToday(it.updatedAt, now)
+        }
+    )
+
+    fun commandsFor(data: AppData, accountId: String): List<CommandItem> =
+        data.commands.filter { it.accountId == accountId }
+
+    fun todayCountFor(data: AppData, accountId: String, now: Long): Int =
+        commandsFor(data, accountId).count { isToday(it.createdAt, now) }
+
+    fun totalCountFor(data: AppData, accountId: String): Int =
+        commandsFor(data, accountId).size
+
+    fun activeCountFor(data: AppData, accountId: String): Int =
+        commandsFor(data, accountId).count { it.status != CommandStatus.DONE }
+
+    fun lastCommandAt(data: AppData, accountId: String): Long? =
+        commandsFor(data, accountId).maxOfOrNull { it.createdAt }
+
+    /**
+     * "Best free account" for the next task, computed ONLY from babar's own
+     * manual data: ON, state open, credit not marked low. Among those, the
+     * one with fewest active commands, then fewest today, then longest idle.
+     * Returns null when no account qualifies — the app says so plainly.
+     */
+    fun suggestBest(data: AppData, now: Long): Account? {
+        val candidates = data.accounts.filter {
+            it.isOn && it.state == AccountState.OPEN && !it.creditLow
+        }
+        if (candidates.isEmpty()) return null
+        return candidates.sortedWith(
+            compareBy<Account> { activeCountFor(data, it.id) }
+                .thenBy { todayCountFor(data, it.id, now) }
+                .thenBy { lastCommandAt(data, it.id) ?: 0L }
+                .thenBy { it.name.lowercase() }
+        ).first()
+    }
+
+    // ---------- mutations ----------
+
+    /** Deleting an account also deletes its commands. Returns removed command count. */
+    fun removeAccount(data: AppData, accountId: String): Int {
+        val before = data.commands.size
+        data.commands.removeAll { it.accountId == accountId }
+        data.accounts.removeAll { it.id == accountId }
+        return before - data.commands.size
+    }
+
+    fun addActivity(data: AppData, urdu: String, english: String, now: Long) {
+        data.activity.add(0, ActivityItem(newId(), urdu, english, now))
+        while (data.activity.size > MAX_ACTIVITY) {
+            data.activity.removeAt(data.activity.size - 1)
+        }
+    }
+
+    // ---------- validation ----------
+
+    fun isValidAccountName(name: String): Boolean = name.trim().isNotEmpty()
+
+    /**
+     * Normalises a service link. Empty stays empty (account without a link is
+     * allowed; opening it then explains). Only http/https links are accepted,
+     * so a pasted "javascript:" or similar can never be opened by the app.
+     * Returns null for an invalid link.
+     */
+    fun normalizeUrl(raw: String): String? {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return ""
+        if (trimmed.any { it.isWhitespace() }) return null
+        val lower = trimmed.lowercase()
+        val withScheme = when {
+            lower.startsWith("https://") -> trimmed
+            // Plain http is rejected: login pages must be https.
+            lower.startsWith("http://") -> return null
+            lower.contains("://") -> return null
+            lower.startsWith("javascript:") || lower.startsWith("data:") ||
+                lower.startsWith("file:") || lower.startsWith("intent:") -> return null
+            else -> "https://$trimmed"
+        }
+        val host = withScheme.substringAfter("://").substringBefore("/").substringBefore("?")
+        // Reject user:password@host links so a password can never be stored in a URL.
+        if (host.contains("@")) return null
+        if (host.isEmpty() || !host.contains(".")) return null
+        return withScheme
+    }
+}
