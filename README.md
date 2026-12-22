@@ -1,7 +1,10 @@
-# AI Accounts Control — اے آئی اکاؤنٹس کنٹرول
+# Muse Army Command Center — میوز آرمی کمانڈ سینٹر
 
-سارے اے آئی اکاؤنٹس ایک جگہ، جیسے کئی ذہن ایک ساتھ کام کر رہے ہوں۔
-All your AI accounts in one place, like many minds working together.
+(AI Accounts Control — same app, same signing key, installs over the old version.)
+
+سارے ایجنٹ ایک جگہ: اوپر کالی پٹی میں ہر ایجنٹ، مشن کنٹرول، حوالگی، اور سرگرمی کی فہرست۔
+All your agents in one place: every agent on the dark rail at the top,
+Mission Control, Handoff, and the activity feed.
 
 Android app for keeping track of many AI service accounts (Claude, Gemini,
 ChatGPT, or any service you add yourself): which are ON, which are open,
@@ -19,18 +22,42 @@ so a new version installs over the old one and your data stays.
 
 ## What it does
 
+- Army rail: Add Agent first (Muse is the first service), then every
+  agent as a round initial with a green (ready), yellow (credit low) or
+  red (resting) ring, name and role (Commander, ISP, Music, Scraper, QA,
+  Researcher) under it. Tap an agent for Open / Give task / Edit.
+- Mission Control: write one big task, pick the project (ISP, Music,
+  Scraper, General), then tick agents yourself or let Auto-Pick build
+  the best ready squad (role variety, project match, credit, load —
+  reason shown). Each agent gets a command with a prompt written for
+  its role, ready to copy and open with one tap.
+- Handoff: paste one agent's reply, pick sender, receiver and project;
+  the app builds a clean handoff prompt, copies it, and opens the next
+  agent with one tap. The pasted reply is never stored.
+- Activity feed: missions, handoffs, done work, credit returns and
+  plain work in time order, with a project filter.
 - Dashboard: total accounts, ON, open, permission waiting, today's commands,
-  credit-low count — big numbers, one glance.
+  credit-low count — big numbers, one glance. Work totals (pending, running,
+  done today, done in total) sit under them, and a service-wise summary
+  (total / ON / open / permission / credit-low / today's work per service)
+  filters the account list with one tap. Credit-low accounts also appear
+  as a queue in return-time order with a countdown and a one-tap
+  "credit is OK" button.
 - "Best free account" suggestion for the next task, computed only from the
-  state you wrote yourself (ON, open, link written, credit not marked low, least work).
+  state you wrote yourself (ON, open, link written, credit not marked low, least work),
+  with the reason shown in that account's own numbers.
 - Account cards: name, service, state (open / closed / permission needed),
   ON/OFF, today's and total commands, last command time, credit note.
-- Add many accounts at once: pick a service and a count (e.g. 17) and the
-  names are made for you (Claude 1, Claude 2, ...), skipping existing names.
-- Add / edit / delete accounts. Services: Claude, Gemini, ChatGPT, Copilot,
+- Add many accounts at once: pick a service and a count (quick buttons for
+  5 / 10 / 17, last choice remembered) and the names are made for you
+  (Claude 1, Claude 2, ...), skipping existing names. New accounts arrive
+  ON but Closed until you log in yourself.
+- Add / edit / delete accounts. Services: Muse (first), Claude, Gemini, ChatGPT, Copilot,
   Perplexity, DeepSeek, Grok, Meta AI — or write your own service and link.
-- Share out many tasks at once: write one task per line and each task goes
-  to the best free account, load spread across accounts, preview first.
+- Share out many tasks at once: write one task per line and share them
+  with the Auto-Pick squad or hand-picked agents by role (each line
+  becomes that agent's role prompt), or use the old way among all ready
+  accounts, load spread, preview first. The old flow still works.
 - Commands: write a task, assign it to an account, mark it running / done,
   copy it to paste into the service. One button saves the command, copies
   it and opens the service. Commands can be searched, edited and moved to

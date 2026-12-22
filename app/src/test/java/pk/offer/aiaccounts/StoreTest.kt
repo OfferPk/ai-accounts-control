@@ -7,10 +7,13 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import pk.offer.aiaccounts.core.Account
 import pk.offer.aiaccounts.core.AccountState
+import pk.offer.aiaccounts.core.ActivityKind
+import pk.offer.aiaccounts.core.AgentRole
 import pk.offer.aiaccounts.core.AppData
 import pk.offer.aiaccounts.core.CommandItem
 import pk.offer.aiaccounts.core.CommandStatus
 import pk.offer.aiaccounts.core.Logic
+import pk.offer.aiaccounts.core.ProjectKind
 import pk.offer.aiaccounts.core.Store
 
 class StoreTest {
@@ -338,5 +341,92 @@ class StoreTest {
         assertEquals(1, report.droppedActivity)
         assertEquals("e0", report.data.activity.first().english)
         assertEquals("e199", report.data.activity.last().english)
+    }
+
+    @Test
+    fun armyFieldsRoundTripThroughBackup() {
+        val data = AppData(
+            accounts = mutableListOf(
+                Account(
+                    "a1", "Muse 1", "Muse", "https://muse.ai", true,
+                    AccountState.OPEN, "", false, 1000L,
+                    role = AgentRole.COMMANDER, project = ProjectKind.ISP
+                ),
+                Account(
+                    "a2", "Claude 1", "Claude", "https://claude.ai", true,
+                    AccountState.OPEN, "", false, 2000L,
+                    role = AgentRole.MUSIC, project = ProjectKind.MUSIC
+                )
+            ),
+            commands = mutableListOf(
+                CommandItem(
+                    "c1", "a1", "mission prompt", CommandStatus.PENDING,
+                    3000L, 3000L, project = ProjectKind.ISP
+                )
+            )
+        )
+        Logic.addActivity(
+            data, "مشن بنایا گیا", "Mission created", 4000L,
+            ProjectKind.ISP, ActivityKind.MISSION
+        )
+        val restored = Store.fromJson(Store.toJson(data, 9999L))!!
+        assertEquals(AgentRole.COMMANDER, restored.accounts[0].role)
+        assertEquals(ProjectKind.ISP, restored.accounts[0].project)
+        assertEquals(AgentRole.MUSIC, restored.accounts[1].role)
+        assertEquals(ProjectKind.MUSIC, restored.accounts[1].project)
+        assertEquals(ProjectKind.ISP, restored.commands[0].project)
+        assertEquals(ProjectKind.ISP, restored.activity[0].project)
+        assertEquals(ActivityKind.MISSION, restored.activity[0].kind)
+    }
+
+    @Test
+    fun oldBackupWithoutArmyFieldsReadsSafeDefaults() {
+        // A v1.12 backup: no role/project/kind anywhere.
+        val json = """
+            {"app":"ai-accounts-control","schema":1,"exportedAt":12345,
+             "accounts":[
+               {"id":"a1","name":"Claude 1","service":"Claude",
+                "url":"https://claude.ai","isOn":true,"state":"OPEN",
+                "creditNote":"","creditLow":false,"createdAt":1}
+             ],
+             "commands":[
+               {"id":"c1","accountId":"a1","text":"old task",
+                "status":"PENDING","createdAt":2,"updatedAt":2}
+             ],
+             "activity":[
+               {"id":"x1","urdu":"پرانا","english":"old line","at":3}
+             ]}
+        """.trimIndent()
+        val restored = Store.fromJson(json)!!
+        assertEquals(1, restored.accounts.size)
+        assertEquals(AgentRole.ISP, restored.accounts[0].role)
+        assertEquals(ProjectKind.GENERAL, restored.accounts[0].project)
+        assertEquals(ProjectKind.GENERAL, restored.commands[0].project)
+        assertEquals(ProjectKind.GENERAL, restored.activity[0].project)
+        assertEquals(ActivityKind.WORK, restored.activity[0].kind)
+    }
+
+    @Test
+    fun unknownArmyWordsNeverDropRecords() {
+        val json = """
+            {"app":"ai-accounts-control","schema":1,
+             "accounts":[
+               {"id":"a1","name":"Odd 1","service":"Claude",
+                "role":"WIZARD","project":"MOON"}
+             ],
+             "commands":[
+               {"id":"c1","accountId":"a1","text":"task","project":"MOON"}
+             ],
+             "activity":[
+               {"id":"x1","urdu":"u","english":"e","at":3,
+                "project":"MOON","kind":"PARTY"}
+             ]}
+        """.trimIndent()
+        val report = Store.parseReport(json)!!
+        assertEquals(0, report.droppedTotal)
+        assertEquals(AgentRole.ISP, report.data.accounts[0].role)
+        assertEquals(ProjectKind.GENERAL, report.data.accounts[0].project)
+        assertEquals(ProjectKind.GENERAL, report.data.commands[0].project)
+        assertEquals(ActivityKind.WORK, report.data.activity[0].kind)
     }
 }

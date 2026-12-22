@@ -1,15 +1,18 @@
 # Privacy
 
-AI Accounts Control stores everything only on your phone:
+Muse Army Command Center (AI Accounts Control) stores everything only on your phone:
 
-- Account names, services and links that you write yourself.
-- Commands/tasks you assign, their status and times.
+- Account names, services, links, roles and projects that you write yourself.
+- Commands/tasks and missions you assign, their status and times.
+- A mission draft you typed, until you create the mission or clear it.
+  A pasted handoff reply is used only to build the prompt you copy;
+  it is never stored.
 - Credit notes and "credit low" marks that you write yourself.
 - A recent-activity list (last 200 entries).
 
 What it never does:
 
-- It never asks for, sees, or stores a password. Login and permission
+- It never asks for, sees, or stores a password, cookie or token. Login and permission
   approval happen in the service's own website/app, by you.
 - It cannot read any website's credit, quota or limit. Credit information
   is only your own manual note.

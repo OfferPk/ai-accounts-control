@@ -210,13 +210,143 @@ data class Texts(
     val importTooMany: String,
     val importOverLimit: String,
     val dataSize: String,
-    val dataSizeWarn: String
+    val dataSizeWarn: String,
+    // v1.12: service summary, credit queue, work split, quick counts.
+    val serviceSummaryTitle: String,
+    val serviceSummaryHint: String,
+    val noService: String,
+    val moreServices: String,
+    val creditQueueTitle: String,
+    val creditNoTime: String,
+    val creditOkDone: String,
+    val pendingShort: String,
+    val runningShort: String,
+    val doneTotal: String,
+    val bulkQuickCount: String,
+    val moreAccounts: String,
+    val army: ArmyTexts
+) {
+    // v1.20 army texts live in ArmyTexts: one constructor with all
+    // 275 strings would pass the JVM 255-argument limit and the class
+    // would not load. These delegates keep t.addAgent etc. working.
+    val addAgent: String get() = army.addAgent
+    val agentReady: String get() = army.agentReady
+    val agentCreditLow: String get() = army.agentCreditLow
+    val agentResting: String get() = army.agentResting
+    val agentRole: String get() = army.agentRole
+    val project: String get() = army.project
+    val missionTitle: String get() = army.missionTitle
+    val missionBody: String get() = army.missionBody
+    val missionText: String get() = army.missionText
+    val missionHint: String get() = army.missionHint
+    val autoPick: String get() = army.autoPick
+    val pickAgents: String get() = army.pickAgents
+    val manualPickHint: String get() = army.manualPickHint
+    val squadTitle: String get() = army.squadTitle
+    val missionPreview: String get() = army.missionPreview
+    val missionCreate: String get() = army.missionCreate
+    val missionDone: String get() = army.missionDone
+    val missionRequired: String get() = army.missionRequired
+    val missionTooLong: String get() = army.missionTooLong
+    val missionNoSquad: String get() = army.missionNoSquad
+    val clearDraft: String get() = army.clearDraft
+    val copyPrompt: String get() = army.copyPrompt
+    val copyPromptOpen: String get() = army.copyPromptOpen
+    val promptCopied: String get() = army.promptCopied
+    val handoffTitle: String get() = army.handoffTitle
+    val handoffBody: String get() = army.handoffBody
+    val handoffFrom: String get() = army.handoffFrom
+    val handoffTo: String get() = army.handoffTo
+    val handoffReply: String get() = army.handoffReply
+    val handoffReplyHint: String get() = army.handoffReplyHint
+    val handoffMake: String get() = army.handoffMake
+    val handoffTooLong: String get() = army.handoffTooLong
+    val handoffRequired: String get() = army.handoffRequired
+    val handoffDone: String get() = army.handoffDone
+    val handoffSameAgent: String get() = army.handoffSameAgent
+    val actMission: String get() = army.actMission
+    val actHandoff: String get() = army.actHandoff
+    val reasonReady: String get() = army.reasonReady
+    val reasonCreditOk: String get() = army.reasonCreditOk
+    val reasonProject: String get() = army.reasonProject
+    val reasonRole: String get() = army.reasonRole
+    val reasonLight: String get() = army.reasonLight
+    val kindWork: String get() = army.kindWork
+    val kindMission: String get() = army.kindMission
+    val kindHandoff: String get() = army.kindHandoff
+    val kindDone: String get() = army.kindDone
+    val kindCredit: String get() = army.kindCredit
+    val feedTitle: String get() = army.feedTitle
+    val bulkModeTitle: String get() = army.bulkModeTitle
+    val bulkModeSquad: String get() = army.bulkModeSquad
+    val bulkModePick: String get() = army.bulkModePick
+    val bulkModeOld: String get() = army.bulkModeOld
+    val bulkSquadHint: String get() = army.bulkSquadHint
+    val close: String get() = army.close
+}
+
+/** v1.20 Muse Army texts, Urdu and English like [Texts]. */
+data class ArmyTexts(
+    val addAgent: String,
+    val agentReady: String,
+    val agentCreditLow: String,
+    val agentResting: String,
+    val agentRole: String,
+    val project: String,
+    val missionTitle: String,
+    val missionBody: String,
+    val missionText: String,
+    val missionHint: String,
+    val autoPick: String,
+    val pickAgents: String,
+    val manualPickHint: String,
+    val squadTitle: String,
+    val missionPreview: String,
+    val missionCreate: String,
+    val missionDone: String,
+    val missionRequired: String,
+    val missionTooLong: String,
+    val missionNoSquad: String,
+    val clearDraft: String,
+    val copyPrompt: String,
+    val copyPromptOpen: String,
+    val promptCopied: String,
+    val handoffTitle: String,
+    val handoffBody: String,
+    val handoffFrom: String,
+    val handoffTo: String,
+    val handoffReply: String,
+    val handoffReplyHint: String,
+    val handoffMake: String,
+    val handoffTooLong: String,
+    val handoffRequired: String,
+    val handoffDone: String,
+    val handoffSameAgent: String,
+    val actMission: String,
+    val actHandoff: String,
+    val reasonReady: String,
+    val reasonCreditOk: String,
+    val reasonProject: String,
+    val reasonRole: String,
+    val reasonLight: String,
+    val kindWork: String,
+    val kindMission: String,
+    val kindHandoff: String,
+    val kindDone: String,
+    val kindCredit: String,
+    val feedTitle: String,
+    val bulkModeTitle: String,
+    val bulkModeSquad: String,
+    val bulkModePick: String,
+    val bulkModeOld: String,
+    val bulkSquadHint: String,
+    val close: String
 )
 
 object AllTexts {
     val urdu = Texts(
-        appName = "اے آئی اکاؤنٹس کنٹرول",
-        tagline = "سارے اکاؤنٹ، ایک جگہ",
+        appName = "میوز آرمی کمانڈ سینٹر",
+        tagline = "سارے ایجنٹ، ایک جگہ — مشن، حوالگی، سرگرمی",
         dashboard = "ڈیش بورڈ",
         commands = "کمانڈ",
         activity = "سرگرمی",
@@ -423,12 +553,80 @@ object AllTexts {
         importTooMany = "اس بیک اپ میں حد سے زیادہ ریکارڈ ہیں، اس لیے پوری فائل واپس نہیں لائی گئی۔ موجودہ ڈیٹا اور فائل دونوں محفوظ ہیں۔ حد سے زیادہ:",
         importOverLimit = "نوٹ: اس بیک اپ میں اکاؤنٹ یا کمانڈ عام حد سے زیادہ ہیں۔ نیا اکاؤنٹ یا نئی کمانڈ تب تک شامل نہیں ہوگی جب تک تعداد حد سے نیچے نہ آ جائے۔ پرانا ڈیٹا حذف نہیں ہوگا۔",
         dataSize = "ڈیٹا کا سائز",
-        dataSizeWarn = "ڈیٹا بہت بڑا ہو گیا ہے۔ اتنا بڑا بیک اپ واپس نہیں لایا جا سکے گا، اور نیا اکاؤنٹ یا نئی کمانڈ اب شامل نہیں ہوگی۔ پہلے بیک اپ بنا لیں، پھر پرانی مکمل کمانڈ حذف کریں۔"
+        dataSizeWarn = "ڈیٹا بہت بڑا ہو گیا ہے۔ اتنا بڑا بیک اپ واپس نہیں لایا جا سکے گا، اور نیا اکاؤنٹ یا نئی کمانڈ اب شامل نہیں ہوگی۔ پہلے بیک اپ بنا لیں، پھر پرانی مکمل کمانڈ حذف کریں۔",
+        serviceSummaryTitle = "سروس کے حساب سے",
+        serviceSummaryHint = "کسی سروس پر دبائیں تو صرف اسی کے اکاؤنٹ نیچے نظر آئیں گے۔ دوبارہ دبانے سے سب واپس آ جائیں گے۔",
+        noService = "سروس نہیں لکھی",
+        moreServices = "مزید سروسز:",
+        creditQueueTitle = "کریڈٹ کم والے اکاؤنٹ، واپسی کے وقت کی ترتیب میں",
+        creditNoTime = "واپسی کا وقت نہیں لکھا",
+        creditOkDone = "کریڈٹ ٹھیک لکھ دیا گیا۔",
+        pendingShort = "باقی",
+        runningShort = "چل رہا",
+        doneTotal = "کل مکمل",
+        bulkQuickCount = "جلدی تعداد چن لیں:",
+        moreAccounts = "مزید اکاؤنٹ:",
+        army = ArmyTexts(
+        addAgent = "ایجنٹ شامل کریں",
+        agentReady = "تیار ہے",
+        agentCreditLow = "کریڈٹ کم ہے",
+        agentResting = "آرام پر ہے",
+        agentRole = "ایجنٹ کا کام",
+        project = "منصوبہ",
+        missionTitle = "مشن کنٹرول",
+        missionBody = "ایک بڑا کام لکھیں، منصوبہ چنیں، پھر ایجنٹ خود چنیں یا خودکار دستہ بنوائیں۔ ہر ایجنٹ کے لیے اس کے کام کے مطابق الگ پیغام بنے گا۔ پیغام نقل کر کے ایجنٹ کھولیں اور وہاں لگا دیں۔ لاگ اِن آپ خود کریں گے۔",
+        missionText = "بڑا کام",
+        missionHint = "پورا کام صاف لکھیں، جیسے: آئی ایس پی ایپ میں بل یاد دہانی کا نیا حصہ بناؤ اور ٹیسٹ کے ساتھ رپورٹ دو",
+        autoPick = "خودکار دستہ چنیں",
+        pickAgents = "ایجنٹ خود چنیں",
+        manualPickHint = "جن ایجنٹوں کو کام دینا ہے ان پر نشان لگائیں۔ بند یا کریڈٹ کم والے ایجنٹ پر بھی نشان لگ سکتا ہے، مگر اس کی حالت ساتھ لکھی نظر آئے گی۔",
+        squadTitle = "چنا ہوا دستہ",
+        missionPreview = "مشن اس طرح بنے گا:",
+        missionCreate = "مشن بنائیں",
+        missionDone = "مشن بن گیا۔ ایجنٹ:",
+        missionRequired = "پہلے بڑا کام لکھیں۔",
+        missionTooLong = "یہ کام بہت لمبا ہے، اس لیے مشن نہیں بنا۔ لکھا ہوا محفوظ ہے۔ زیادہ سے زیادہ حروف:",
+        missionNoSquad = "ابھی کوئی ایجنٹ تیار نہیں۔ تیار ایجنٹ آن، کھلا، لنک لکھا ہوا اور کریڈٹ کم کے نشان کے بغیر ہوتا ہے۔ آپ ایجنٹ خود بھی چن سکتے ہیں۔",
+        clearDraft = "لکھا ہوا صاف کریں",
+        copyPrompt = "پیغام نقل کریں",
+        copyPromptOpen = "پیغام نقل کر کے کھولیں",
+        promptCopied = "پیغام نقل ہو گیا۔ ایجنٹ میں لگا دیں۔",
+        handoffTitle = "حوالگی",
+        handoffBody = "ایک ایجنٹ کا جواب یہاں لگائیں، بھیجنے والا اور لینے والا ایجنٹ چنیں۔ ایپ صاف حوالگی پیغام بنا کر نقل کر دے گی، پھر دوسرا ایجنٹ ایک دباؤ سے کھل جائے گا۔ لگایا ہوا جواب ایپ میں محفوظ نہیں ہوتا۔",
+        handoffFrom = "بھیجنے والا ایجنٹ",
+        handoffTo = "لینے والا ایجنٹ",
+        handoffReply = "پچھلے ایجنٹ کا جواب",
+        handoffReplyHint = "جواب یہاں لگائیں",
+        handoffMake = "حوالگی پیغام بنائیں",
+        handoffTooLong = "یہ جواب بہت لمبا ہے، اس لیے پیغام نہیں بنا۔ لکھا ہوا محفوظ ہے، کاٹا نہیں گیا۔ زیادہ سے زیادہ حروف:",
+        handoffRequired = "پہلے پچھلے ایجنٹ کا جواب لگائیں۔",
+        handoffDone = "حوالگی پیغام نقل ہو گیا۔",
+        handoffSameAgent = "بھیجنے والا اور لینے والا ایک ہی ایجنٹ ہے۔ دوسرا ایجنٹ چنیں۔",
+        actMission = "مشن بنایا گیا",
+        actHandoff = "حوالگی کی گئی",
+        reasonReady = "تیار ہے",
+        reasonCreditOk = "کریڈٹ ٹھیک ہے",
+        reasonProject = "اسی منصوبے کا ہے",
+        reasonRole = "کام کے مطابق ہے",
+        reasonLight = "اس پر کام کم ہے",
+        kindWork = "کام",
+        kindMission = "مشن",
+        kindHandoff = "حوالگی",
+        kindDone = "مکمل",
+        kindCredit = "کریڈٹ",
+        feedTitle = "سرگرمی کی فہرست",
+        bulkModeTitle = "کام کس طرح بانٹیں",
+        bulkModeSquad = "خودکار دستہ — تیار ایجنٹ، کام کے حساب سے حصہ",
+        bulkModePick = "ایجنٹ خود چنیں — کام کے حساب سے حصہ",
+        bulkModeOld = "پرانا طریقہ — سب تیار اکاؤنٹ",
+        bulkSquadHint = "دستے والے طریقے میں ہر کام ایجنٹ کے کام کے مطابق پیغام بن کر ملے گا۔ پرانا طریقہ ویسا ہی چلے گا جیسا پہلے تھا۔",
+        close = "بند کریں"
+        )
     )
 
     val english = Texts(
-        appName = "AI Accounts Control",
-        tagline = "All your accounts, one place",
+        appName = "Muse Army Command Center",
+        tagline = "All agents, one place — missions, handoffs, activity",
         dashboard = "Dashboard",
         commands = "Commands",
         activity = "Activity",
@@ -635,6 +833,74 @@ object AllTexts {
         importTooMany = "This backup has more records than the limit, so the whole file was not restored. Current data and the file are both safe. Over the limit:",
         importOverLimit = "Note: this backup has more accounts or commands than the usual limit. A new account or command cannot be added until the count comes below the limit. Old data will not be deleted.",
         dataSize = "Data size",
-        dataSizeWarn = "The data has become very large. A backup this large cannot be restored, and a new account or command cannot be added now. Make a backup first, then delete old done commands."
+        dataSizeWarn = "The data has become very large. A backup this large cannot be restored, and a new account or command cannot be added now. Make a backup first, then delete old done commands.",
+        serviceSummaryTitle = "By service",
+        serviceSummaryHint = "Tap a service to see only its accounts below. Tap it again to see all.",
+        noService = "No service written",
+        moreServices = "More services:",
+        creditQueueTitle = "Credit-low accounts, in return-time order",
+        creditNoTime = "No return time written",
+        creditOkDone = "Marked credit OK.",
+        pendingShort = "Pending",
+        runningShort = "Running",
+        doneTotal = "Done total",
+        bulkQuickCount = "Quick count:",
+        moreAccounts = "More accounts:",
+        army = ArmyTexts(
+        addAgent = "Add Agent",
+        agentReady = "Ready",
+        agentCreditLow = "Credit low",
+        agentResting = "Resting",
+        agentRole = "Agent role",
+        project = "Project",
+        missionTitle = "Mission Control",
+        missionBody = "Write one big task, pick the project, then choose agents yourself or let Auto-Pick build the squad. Each agent gets a prompt written for its role. Copy the prompt, open the agent, and paste it there. You log in yourself.",
+        missionText = "The big task",
+        missionHint = "Write the whole task clearly, e.g. build the bill reminder section in the ISP app and report with tests",
+        autoPick = "Auto-Pick squad",
+        pickAgents = "Pick agents myself",
+        manualPickHint = "Tick the agents who get this work. A closed or credit-low agent can still be ticked, but its state is shown beside it.",
+        squadTitle = "Chosen squad",
+        missionPreview = "The mission will be made like this:",
+        missionCreate = "Create mission",
+        missionDone = "Mission created. Agents:",
+        missionRequired = "Write the big task first.",
+        missionTooLong = "This task is too long, so no mission was made. Your text is kept. Maximum characters:",
+        missionNoSquad = "No agent is ready yet. A ready agent is ON, open, has a link written, and is not marked credit-low. You can still pick agents yourself.",
+        clearDraft = "Clear the draft",
+        copyPrompt = "Copy prompt",
+        copyPromptOpen = "Copy prompt & open",
+        promptCopied = "Prompt copied. Paste it in the agent.",
+        handoffTitle = "Handoff",
+        handoffBody = "Paste one agent's reply, then pick the sending and receiving agents. The app builds a clean handoff prompt and copies it, then the next agent opens with one tap. The pasted reply is never stored in the app.",
+        handoffFrom = "Sending agent",
+        handoffTo = "Receiving agent",
+        handoffReply = "Previous agent's reply",
+        handoffReplyHint = "Paste the reply here",
+        handoffMake = "Make handoff prompt",
+        handoffTooLong = "This reply is too long, so no prompt was made. Your text is kept, not cut. Maximum characters:",
+        handoffRequired = "Paste the previous agent's reply first.",
+        handoffDone = "Handoff prompt copied.",
+        handoffSameAgent = "The sending and receiving agent are the same. Pick a different agent.",
+        actMission = "Mission created",
+        actHandoff = "Handoff made",
+        reasonReady = "ready",
+        reasonCreditOk = "credit OK",
+        reasonProject = "same project",
+        reasonRole = "role fits",
+        reasonLight = "light load",
+        kindWork = "Work",
+        kindMission = "Mission",
+        kindHandoff = "Handoff",
+        kindDone = "Done",
+        kindCredit = "Credit",
+        feedTitle = "Activity feed",
+        bulkModeTitle = "How to share the tasks",
+        bulkModeSquad = "Auto-Pick squad — ready agents, share by role",
+        bulkModePick = "Pick agents myself — share by role",
+        bulkModeOld = "Old way — all ready accounts",
+        bulkSquadHint = "In a squad mode each task becomes a prompt written for that agent's role. The old way works exactly as before.",
+        close = "Close"
+        )
     )
 }

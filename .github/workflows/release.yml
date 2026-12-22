@@ -66,6 +66,89 @@ jobs:
             exit 1
           fi
 
+      # Installing bharosa: the APK must be this app, this version, and
+      # signed with the one fixed key, or the build fails here instead
+      # of stalling on the phone. The fingerprint is the public
+      # certificate fingerprint (no secret); it has been the same
+      # since v1.0 so every version installs over the old one.
+      - name: Verify APK identity - package, version, signing certificate
+        run: |
+          APK=app/build/outputs/apk/release/app-release.apk
+          AAPT2=$(find "$ANDROID_HOME/build-tools" -name aapt2 | sort -V | tail -1)
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)
+          echo "Using $AAPT2 and $APKSIGNER"
+          BADGING=$("$AAPT2" dump badging "$APK" | head -1)
+          echo "$BADGING"
+          PKG=$(echo "$BADGING" | grep -o "name='[^']*'" | head -1 | cut -d"'" -f2)
+          VC_APK=$(echo "$BADGING" | grep -o "versionCode='[^']*'" | cut -d"'" -f2)
+          VN_APK=$(echo "$BADGING" | grep -o "versionName='[^']*'" | cut -d"'" -f2)
+          VC_SRC=$(grep -o 'versionCode = [0-9]*' app/build.gradle.kts | grep -o '[0-9]*')
+          VN_SRC=$(grep -o 'versionName = "[^"]*"' app/build.gradle.kts | cut -d'"' -f2)
+          echo "package=$PKG versionCode apk=$VC_APK src=$VC_SRC versionName apk=$VN_APK src=$VN_SRC"
+          if [ "$PKG" != "pk.offer.aiaccounts" ]; then
+            echo "Wrong package in APK - failing"
+            exit 1
+          fi
+          if [ "$VC_APK" != "$VC_SRC" ] || [ "$VN_APK" != "$VN_SRC" ]; then
+            echo "APK version does not match build.gradle.kts - failing"
+            exit 1
+          fi
+          EXPECTED="1f797be1e63738fc87c67899f042a825a83e52743d1881808c3bae01c5c80cb9"
+          CERT=$("$APKSIGNER" verify --print-certs "$APK" | grep -i "SHA-256 digest" | head -1 | grep -o '[0-9a-fA-F]\{64\}' | tr 'A-F' 'a-f')
+          echo "signing certificate SHA-256: $CERT"
+          if [ "$CERT" != "$EXPECTED" ]; then
+            echo "Signing certificate changed - update-over-install would break - failing"
+            exit 1
+          fi
+          echo "OK: package, version and signing certificate verified"
+
+      # Installing bharosa, part 2 (v1.20): a misaligned APK or a
+      # compressed resources.arsc can stall on the phone installer,
+      # so both are proven here on every build and release, beside
+      # the identity check above. Manifest entries are read back
+      # from the built APK itself, not only from the source file.
+      - name: Verify APK alignment, resources.arsc stored, manifest entries
+        run: |
+          APK=app/build/outputs/apk/release/app-release.apk
+          ZIPALIGN=$(find "$ANDROID_HOME/build-tools" -name zipalign | sort -V | tail -1)
+          AAPT2=$(find "$ANDROID_HOME/build-tools" -name aapt2 | sort -V | tail -1)
+          echo "Using $ZIPALIGN and $AAPT2"
+          "$ZIPALIGN" -c -v 4 "$APK" | tee /tmp/zipalign.txt
+          grep -q "Verification successful" /tmp/zipalign.txt
+          python3 - <<'PY'
+          import struct, zipfile
+          apk = "app/build/outputs/apk/release/app-release.apk"
+          with zipfile.ZipFile(apk) as z:
+              names = z.namelist()
+              assert "resources.arsc" in names, "resources.arsc missing"
+              info = z.getinfo("resources.arsc")
+              assert info.compress_type == zipfile.ZIP_STORED, (
+                  "resources.arsc is compressed, must be Stored: "
+                  + str(info.compress_type))
+              with open(apk, "rb") as fh:
+                  fh.seek(info.header_offset)
+                  header = fh.read(30)
+              assert header[:4] == b"PK\x03\x04", "bad local header"
+              name_len, extra_len = struct.unpack("<HH", header[26:30])
+              data_offset = info.header_offset + 30 + name_len + extra_len
+              assert data_offset % 4 == 0, (
+                  "resources.arsc data offset not 4-byte aligned: "
+                  + str(data_offset))
+              print("resources.arsc Stored, data offset", data_offset,
+                    "4-byte aligned")
+          PY
+          "$AAPT2" dump xmltree "$APK" --file AndroidManifest.xml > /tmp/manifest.txt
+          grep -q "E: manifest" /tmp/manifest.txt
+          grep -q "E: application" /tmp/manifest.txt
+          grep -q "E: activity" /tmp/manifest.txt
+          grep -q "pk.offer.aiaccounts" /tmp/manifest.txt
+          if grep -q "uses-permission" /tmp/manifest.txt; then
+            echo "Built manifest requests a permission - failing"
+            exit 1
+          fi
+          echo "OK: zipalign 4, resources.arsc Stored and aligned, manifest entries verified"
+          echo "::notice title=APK alignment::zipalign -c 4 OK, resources.arsc Stored and 4-byte aligned, manifest entries OK, zero permissions"
+
       - name: Publish GitHub release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
