@@ -20,13 +20,21 @@ so a new version installs over the old one and your data stays.
 ## What it does
 
 - Dashboard: total accounts, ON, open, permission waiting, today's commands,
-  credit-low count — big numbers, one glance.
+  credit-low count — big numbers, one glance. Work totals (pending, running,
+  done today, done in total) sit under them, and a service-wise summary
+  (total / ON / open / permission / credit-low / today's work per service)
+  filters the account list with one tap. Credit-low accounts also appear
+  as a queue in return-time order with a countdown and a one-tap
+  "credit is OK" button.
 - "Best free account" suggestion for the next task, computed only from the
-  state you wrote yourself (ON, open, link written, credit not marked low, least work).
+  state you wrote yourself (ON, open, link written, credit not marked low, least work),
+  with the reason shown in that account's own numbers.
 - Account cards: name, service, state (open / closed / permission needed),
   ON/OFF, today's and total commands, last command time, credit note.
-- Add many accounts at once: pick a service and a count (e.g. 17) and the
-  names are made for you (Claude 1, Claude 2, ...), skipping existing names.
+- Add many accounts at once: pick a service and a count (quick buttons for
+  5 / 10 / 17, last choice remembered) and the names are made for you
+  (Claude 1, Claude 2, ...), skipping existing names. New accounts arrive
+  ON but Closed until you log in yourself.
 - Add / edit / delete accounts. Services: Claude, Gemini, ChatGPT, Copilot,
   Perplexity, DeepSeek, Grok, Meta AI — or write your own service and link.
 - Share out many tasks at once: write one task per line and each task goes

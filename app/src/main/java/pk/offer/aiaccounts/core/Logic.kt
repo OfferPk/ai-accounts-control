@@ -176,7 +176,11 @@ object Logic {
         val creditLowAccounts: Int,
         val todayCommands: Int,
         val activeCommands: Int,
-        val doneToday: Int
+        val doneToday: Int,
+        /** Work split (v1.12): waiting, running, and done in total. */
+        val pendingCommands: Int = 0,
+        val runningCommands: Int = 0,
+        val doneCommands: Int = 0
     )
 
     /**
@@ -207,13 +211,21 @@ object Logic {
         var today = 0
         var active = 0
         var doneToday = 0
+        var pending = 0
+        var running = 0
+        var done = 0
         for (command in data.commands) {
             if (command.accountId !in knownIds) continue
             if (command.createdAt >= dayStart && command.createdAt < dayEnd) today++
-            if (command.status != CommandStatus.DONE) {
-                active++
-            } else if (command.updatedAt >= dayStart && command.updatedAt < dayEnd) {
-                doneToday++
+            when (command.status) {
+                CommandStatus.PENDING -> { active++; pending++ }
+                CommandStatus.RUNNING -> { active++; running++ }
+                CommandStatus.DONE -> {
+                    done++
+                    if (command.updatedAt >= dayStart &&
+                        command.updatedAt < dayEnd
+                    ) doneToday++
+                }
             }
         }
         return Stats(
@@ -224,7 +236,10 @@ object Logic {
             creditLowAccounts = creditLow,
             todayCommands = today,
             activeCommands = active,
-            doneToday = doneToday
+            doneToday = doneToday,
+            pendingCommands = pending,
+            runningCommands = running,
+            doneCommands = done
         )
     }
 
@@ -233,7 +248,11 @@ object Logic {
         val today: Int,
         val total: Int,
         val active: Int,
-        val lastAt: Long?
+        val lastAt: Long?,
+        /** Work split (v1.12): waiting, running, done today. */
+        val pending: Int = 0,
+        val running: Int = 0,
+        val doneToday: Int = 0
     )
 
     private class CountsBuilder {
@@ -241,6 +260,9 @@ object Logic {
         var total = 0
         var active = 0
         var lastAt: Long? = null
+        var pending = 0
+        var running = 0
+        var doneToday = 0
     }
 
     /**
@@ -265,14 +287,23 @@ object Logic {
             if (command.createdAt >= dayStart && command.createdAt < dayEnd) {
                 builder.today++
             }
-            if (command.status != CommandStatus.DONE) builder.active++
+            when (command.status) {
+                CommandStatus.PENDING -> { builder.active++; builder.pending++ }
+                CommandStatus.RUNNING -> { builder.active++; builder.running++ }
+                CommandStatus.DONE -> {
+                    if (command.updatedAt >= dayStart &&
+                        command.updatedAt < dayEnd
+                    ) builder.doneToday++
+                }
+            }
             val at = maxOf(command.createdAt, command.updatedAt)
             if (builder.lastAt == null || at > builder.lastAt!!) builder.lastAt = at
         }
         val counts = LinkedHashMap<String, AccountCounts>()
         for ((id, builder) in builders) {
             counts[id] = AccountCounts(
-                builder.today, builder.total, builder.active, builder.lastAt
+                builder.today, builder.total, builder.active, builder.lastAt,
+                builder.pending, builder.running, builder.doneToday
             )
         }
         return counts
@@ -385,6 +416,128 @@ object Logic {
         cal.timeInMillis = tonightResetAt(now)
         cal.set(Calendar.HOUR_OF_DAY, 9)
         return cal.timeInMillis
+    }
+
+    // ---------- service summary + credit queue (v1.12) ----------
+    // Derived views only: no new stored field, so the backup schema is
+    // unchanged and an old backup restores exactly as before.
+
+    /** Service rows shown on the dashboard before the "+N more" line. */
+    const val MAX_SERVICE_ROWS = 10
+
+    /** Quick counts in bulk-add; 17 is babar's usual Muse batch. */
+    val QUICK_BULK_COUNTS: List<Int> = listOf(5, 10, 17)
+
+    /**
+     * Grouping key for a service name: trimmed, single spaces, any letter
+     * case, so "Claude", " claude " and "CLAUDE" are one service. A blank
+     * service keys to "" and is shown as "no service written".
+     */
+    fun serviceKey(service: String): String = nameKey(service)
+
+    /** One service's numbers for the dashboard summary card. */
+    data class ServiceSummary(
+        /** Grouping key; "" means no service written. */
+        val key: String,
+        /** Display name: the preset's own spelling, else as first written. */
+        val name: String,
+        val total: Int,
+        val on: Int,
+        val open: Int,
+        val permission: Int,
+        val creditLow: Int,
+        val todayCommands: Int,
+        val activeCommands: Int
+    )
+
+    private class ServiceBuilder(val key: String, var name: String) {
+        var total = 0
+        var on = 0
+        var open = 0
+        var permission = 0
+        var creditLow = 0
+        var todayCommands = 0
+        var activeCommands = 0
+    }
+
+    /**
+     * Per-service numbers in one pass over accounts and one over
+     * commands. Open/permission count ON accounts only, exactly like the
+     * dashboard stat boxes, so the parts always add up to the totals.
+     * Commands pointing at a missing account are counted nowhere.
+     * Sorted by most accounts first, then name; the no-service group
+     * always comes last so real services stay on top.
+     */
+    fun serviceSummaries(data: AppData, now: Long): List<ServiceSummary> {
+        val builders = LinkedHashMap<String, ServiceBuilder>()
+        val keyByAccountId = HashMap<String, String>()
+        for (account in data.accounts) {
+            val key = serviceKey(account.service)
+            keyByAccountId[account.id] = key
+            val builder = builders.getOrPut(key) {
+                ServiceBuilder(
+                    key,
+                    Services.presetFor(account.service)?.name
+                        ?: account.service.trim()
+                )
+            }
+            builder.total++
+            if (account.isOn) {
+                builder.on++
+                when (account.state) {
+                    AccountState.OPEN -> builder.open++
+                    AccountState.PERMISSION -> builder.permission++
+                    AccountState.CLOSED -> {}
+                }
+            }
+            if (isCreditLow(account, now)) builder.creditLow++
+        }
+        val dayStart = startOfDay(now)
+        val dayEnd = startOfNextDay(dayStart)
+        for (command in data.commands) {
+            val key = keyByAccountId[command.accountId] ?: continue
+            val builder = builders[key] ?: continue
+            if (command.createdAt >= dayStart && command.createdAt < dayEnd) {
+                builder.todayCommands++
+            }
+            if (command.status != CommandStatus.DONE) builder.activeCommands++
+        }
+        return builders.values.map { b ->
+            ServiceSummary(
+                b.key, b.name, b.total, b.on, b.open, b.permission,
+                b.creditLow, b.todayCommands, b.activeCommands
+            )
+        }.sortedWith(
+            compareBy<ServiceSummary> { it.key.isEmpty() }
+                .thenByDescending { it.total }
+                .thenBy { naturalNameKey(it.name) }
+        )
+    }
+
+    /**
+     * Credit-low accounts in the order their credit is expected back:
+     * soonest return time first, accounts with no time set last, then
+     * name. A mark whose time has passed is already cleared and never
+     * appears here.
+     */
+    fun creditLowQueue(data: AppData, now: Long): List<Account> =
+        data.accounts.filter { isCreditLow(it, now) }
+            .sortedWith(
+                compareBy<Account> { it.creditResetAt <= 0L }
+                    .thenBy { it.creditResetAt }
+                    .thenBy { naturalNameKey(it.name) }
+            )
+
+    /**
+     * Bulk-add names that still need creating. A name that already
+     * exists (any letter case) is skipped, so a double tap on the
+     * preview's save button can never create the same account twice.
+     */
+    fun bulkNamesToCreate(
+        names: List<String>, existingNames: Collection<String>
+    ): List<String> {
+        val taken = existingNames.map { nameKey(it) }.toMutableSet()
+        return names.filter { taken.add(nameKey(it)) }
     }
 
     // ---------- mutations ----------

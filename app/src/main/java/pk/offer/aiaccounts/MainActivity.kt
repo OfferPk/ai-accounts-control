@@ -63,7 +63,8 @@ class MainActivity : Activity() {
     /** Dashboard row with search/sort keys worked out once per render. */
     private data class AccountRow(
         val account: Account, val nameLower: String,
-        val serviceLower: String, val sortKey: String
+        val serviceLower: String, val sortKey: String,
+        val serviceKey: String
     )
 
     /** Commands row with account and search text ready once per render. */
@@ -83,6 +84,11 @@ class MainActivity : Activity() {
     private val dark: Boolean get() = Logic.isDark(themeChoice, systemNight)
     private var tab = Tab.DASHBOARD
     private var filter = Filter.ALL
+    /** Service picked on the summary card (Logic.serviceKey), null = all. */
+    private var serviceFilter: String? = null
+    /** Double-tap guard: last account opened and when (memory only). */
+    private var lastOpenAccountId: String? = null
+    private var lastOpenAtMs = 0L
     private var commandFilter: CommandStatus? = null
     private var search = ""
     private var commandSearch = ""
@@ -113,6 +119,7 @@ class MainActivity : Activity() {
         if (savedInstanceState != null) {
             tab = Tab.values().getOrElse(savedInstanceState.getInt("tab", 0)) { Tab.DASHBOARD }
             filter = Filter.values().getOrElse(savedInstanceState.getInt("filter", 0)) { Filter.ALL }
+            serviceFilter = savedInstanceState.getString("serviceFilter")
             search = savedInstanceState.getString("search", "") ?: ""
             val cf = savedInstanceState.getInt("commandFilter", -1)
             commandFilter = if (cf < 0) null else CommandStatus.values().getOrNull(cf)
@@ -159,6 +166,7 @@ class MainActivity : Activity() {
         super.onSaveInstanceState(outState)
         outState.putInt("tab", tab.ordinal)
         outState.putInt("filter", filter.ordinal)
+        outState.putString("serviceFilter", serviceFilter)
         outState.putString("search", search)
         outState.putInt("commandFilter", commandFilter?.ordinal ?: -1)
         outState.putString("commandSearch", commandSearch)
@@ -777,14 +785,22 @@ class MainActivity : Activity() {
             )
         )
         content.addView(spacer(8))
+        // Work hisaab in full: today, waiting, running, done today and
+        // done in total — the same single-pass numbers as the boxes.
         content.addView(
             text(
-                t.activeCommands + ": " + stats.activeCommands +
-                    "   ·   " + t.doneToday + ": " + stats.doneToday,
+                t.pendingShort + ": " + stats.pendingCommands +
+                    "   ·   " + t.runningShort + ": " + stats.runningCommands +
+                    "   ·   " + t.doneToday + ": " + stats.doneToday +
+                    "   ·   " + t.doneTotal + ": " + stats.doneCommands,
                 13.5f, pal.muted, gravity = Gravity.CENTER
             )
         )
         content.addView(spacer(12))
+        // Per-account counts once for the whole dashboard render: the
+        // best card, the credit queue and the account list all share
+        // this one map, so no number can disagree with another.
+        val counts = Logic.accountCounts(data, now)
 
         // Best free account, from babar's own manual state only.
         val bestCard = card()
@@ -801,6 +817,23 @@ class MainActivity : Activity() {
                     18f, pal.green, bold = true
                 )
             )
+            // The reason with this account's own exact numbers, so the
+            // pick is never a mystery: open, credit OK, work running,
+            // work given today.
+            val bestCounts = counts[best.id]
+            bestCard.addView(
+                text(
+                    t.stateOpen + "  ·  " + t.creditOkMark +
+                        "  ·  " + t.runningShort + ": " +
+                        (bestCounts?.running ?: 0) +
+                        "  ·  " + t.pendingShort + ": " +
+                        (bestCounts?.pending ?: 0) +
+                        "  ·  " + t.todayCommands + ": " +
+                        (bestCounts?.today ?: 0),
+                    14f, pal.green, bold = true
+                )
+            )
+            bestCard.addView(spacer(4))
             bestCard.addView(text(t.bestAccountWhy, 13f, pal.muted))
             bestCard.addView(spacer(8))
             bestCard.addView(row(
@@ -809,6 +842,120 @@ class MainActivity : Activity() {
             ))
         }
         content.addView(bestCard)
+
+        // Credit-low queue, soonest return first. Only shown when a
+        // mark is actually standing, so a clean dashboard stays short.
+        val creditQueue = Logic.creditLowQueue(data, now)
+        if (creditQueue.isNotEmpty()) {
+            val queueCard = card()
+            queueCard.addView(text(t.creditQueueTitle, 16f, pal.text, bold = true))
+            for (account in creditQueue.take(Logic.MAX_SERVICE_ROWS)) {
+                queueCard.addView(spacer(8))
+                val minutes = Logic.creditMinutesLeft(account, now)
+                val whenText = if (minutes != null) {
+                    t.creditBackAt + ": " + formatTime(account.creditResetAt) +
+                        "  (" + creditLeftLabel(minutes) + " " + t.creditLeft + ")"
+                } else {
+                    t.creditNoTime
+                }
+                queueCard.addView(
+                    text(
+                        account.name +
+                            if (account.service.isNotBlank()) {
+                                "  ·  " + account.service
+                            } else "",
+                        15f, pal.text, bold = true
+                    )
+                )
+                queueCard.addView(text(whenText, 13.5f, pal.red))
+                queueCard.addView(spacer(6))
+                queueCard.addView(row(
+                    button(t.creditOkMark, primary = true) {
+                        // One tap clears the mark; marking again is the
+                        // same one tap on the account card, so a mistaken
+                        // tap is easy to undo. Activity keeps the record.
+                        account.creditLow = false
+                        account.creditResetAt = 0L
+                        act(
+                            AllTexts.urdu.actCreditLow,
+                            AllTexts.english.actCreditLow, account.name
+                        )
+                        val saved = save(); render()
+                        if (saved) toast(t.creditOkDone)
+                    },
+                    button(t.openService) { openAccount(account) }
+                ))
+            }
+            if (creditQueue.size > Logic.MAX_SERVICE_ROWS) {
+                queueCard.addView(spacer(8))
+                queueCard.addView(
+                    text(
+                        t.moreAccounts + " " +
+                            (creditQueue.size - Logic.MAX_SERVICE_ROWS),
+                        13.5f, pal.muted
+                    )
+                )
+            }
+            content.addView(queueCard)
+        }
+
+        // Service-wise hisaab. Tapping a service filters the account
+        // list below to that service; search and the state filters
+        // keep working on top of it, exactly as before.
+        if (data.accounts.isNotEmpty()) {
+            val summaries = Logic.serviceSummaries(data, now)
+            val serviceCard = card()
+            serviceCard.addView(
+                text(t.serviceSummaryTitle, 16f, pal.text, bold = true)
+            )
+            serviceCard.addView(spacer(4))
+            serviceCard.addView(text(t.serviceSummaryHint, 13f, pal.muted))
+            for (summary in summaries.take(Logic.MAX_SERVICE_ROWS)) {
+                serviceCard.addView(spacer(8))
+                val selected = serviceFilter == summary.key
+                val displayName =
+                    if (summary.key.isEmpty()) t.noService else summary.name
+                val line = displayName + "  ·  " + t.total + ": " +
+                    summary.total + "  ·  " + t.on + ": " + summary.on +
+                    "  ·  " + t.filterOpen + ": " + summary.open +
+                    "  ·  " + t.permissionWaiting + ": " + summary.permission +
+                    "  ·  " + t.creditLowCount + ": " + summary.creditLow +
+                    "  ·  " + t.todayCommands + ": " + summary.todayCommands
+                serviceCard.addView(
+                    button(line, primary = selected) {
+                        serviceFilter =
+                            if (selected) null else summary.key
+                        dashboardShown = Logic.PAGE_SIZE
+                        render()
+                    }.apply {
+                        // Counts wrap to a second line on a 360px phone
+                        // instead of shrinking or cutting the numbers.
+                        gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                    }
+                )
+            }
+            if (summaries.size > Logic.MAX_SERVICE_ROWS) {
+                val rest = summaries.drop(Logic.MAX_SERVICE_ROWS)
+                serviceCard.addView(spacer(8))
+                serviceCard.addView(
+                    text(
+                        t.moreServices + " " + rest.size + "  ·  " +
+                            t.totalAccounts + ": " +
+                            rest.sumOf { it.total },
+                        13.5f, pal.muted
+                    )
+                )
+            }
+            if (serviceFilter != null) {
+                serviceCard.addView(spacer(8))
+                serviceCard.addView(button(t.allServices) {
+                    serviceFilter = null
+                    dashboardShown = Logic.PAGE_SIZE
+                    render()
+                })
+            }
+            content.addView(serviceCard)
+        }
 
         content.addView(row(
             button("+ " + t.addAccount, primary = true) { showAccountDialog(null, null) },
@@ -905,14 +1052,14 @@ class MainActivity : Activity() {
 
             val listBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
             content.addView(listBox)
-            // Search/sort keys and per-account counts are worked out
-            // once for this render; each search keystroke only filters
-            // the ready rows and builds one page of cards.
-            val counts = Logic.accountCounts(data, now)
+            // Search/sort keys are worked out once for this render;
+            // each search keystroke only filters the ready rows and
+            // builds one page of cards.
             val rows = data.accounts.map { account ->
                 AccountRow(
                     account, account.name.lowercase(),
-                    account.service.lowercase(), Logic.naturalNameKey(account.name)
+                    account.service.lowercase(), Logic.naturalNameKey(account.name),
+                    Logic.serviceKey(account.service)
                 )
             }.sortedWith(
                 compareByDescending<AccountRow> { it.account.isOn }
@@ -939,7 +1086,9 @@ class MainActivity : Activity() {
                     }
                     val matchesSearch = q.isEmpty() ||
                         row.nameLower.contains(q) || row.serviceLower.contains(q)
-                    matchesFilter && matchesSearch
+                    val matchesService = serviceFilter == null ||
+                        row.serviceKey == serviceFilter
+                    matchesFilter && matchesSearch && matchesService
                 }
                 if (shown.isEmpty()) {
                     listBox.addView(text(t.noMatch, 14f, pal.muted))
@@ -987,6 +1136,21 @@ class MainActivity : Activity() {
             content.addView(recent)
         }
     }
+
+    /** "2 گھنٹہ 15 منٹ" / "2h 15m" — one wording for card and queue. */
+    private fun creditLeftLabel(minutes: Long): String =
+        if (urdu) {
+            if (minutes >= 60) {
+                (minutes / 60).toString() + " گھنٹہ " +
+                    (minutes % 60).toString() + " منٹ"
+            } else {
+                minutes.toString() + " منٹ"
+            }
+        } else if (minutes >= 60) {
+            (minutes / 60).toString() + "h " + (minutes % 60).toString() + "m"
+        } else {
+            minutes.toString() + "m"
+        }
 
     private fun accountCard(
         account: Account, counts: Logic.AccountCounts?, now: Long
@@ -1043,11 +1207,13 @@ class MainActivity : Activity() {
         card.addView(spacer(6))
 
         val last = counts?.lastAt
+        // Per-account work hisaab: today, waiting, running, total.
         card.addView(
             text(
                 t.todayCommands + ": " + (counts?.today ?: 0) +
-                    "   ·   " + t.total + ": " + (counts?.total ?: 0) +
-                    "   ·   " + t.activeCommands + ": " + (counts?.active ?: 0),
+                    "   ·   " + t.pendingShort + ": " + (counts?.pending ?: 0) +
+                    "   ·   " + t.runningShort + ": " + (counts?.running ?: 0) +
+                    "   ·   " + t.total + ": " + (counts?.total ?: 0),
                 13.5f, pal.muted
             )
         )
@@ -1079,23 +1245,12 @@ class MainActivity : Activity() {
         }
         val creditMinutes = Logic.creditMinutesLeft(account, now)
         if (creditLowNow && creditMinutes != null) {
-            val leftText = if (urdu) {
-                if (creditMinutes >= 60) {
-                    (creditMinutes / 60).toString() + " گھنٹہ " +
-                        (creditMinutes % 60).toString() + " منٹ"
-                } else {
-                    creditMinutes.toString() + " منٹ"
-                }
-            } else if (creditMinutes >= 60) {
-                (creditMinutes / 60).toString() + "h " + (creditMinutes % 60).toString() + "m"
-            } else {
-                creditMinutes.toString() + "m"
-            }
             card.addView(spacer(4))
             card.addView(
                 text(
                     t.creditBackAt + ": " + formatTime(account.creditResetAt) +
-                        "  (" + leftText + " " + t.creditLeft + ")",
+                        "  (" + creditLeftLabel(creditMinutes) + " " +
+                        t.creditLeft + ")",
                     13.5f, pal.red
                 )
             )
@@ -1114,7 +1269,8 @@ class MainActivity : Activity() {
                     account.creditLow = false
                     account.creditResetAt = 0L
                     act(AllTexts.urdu.actCreditLow, AllTexts.english.actCreditLow, account.name)
-                    save(); render()
+                    val saved = save(); render()
+                    if (saved) toast(t.creditOkDone)
                 } else {
                     showCreditResetDialog(account)
                 }
@@ -1145,6 +1301,15 @@ class MainActivity : Activity() {
     }
 
     private fun doOpen(account: Account, url: String, showToast: Boolean): Boolean {
+        // Double-tap guard: a second tap on the same account within a
+        // moment must not launch the browser twice or write the
+        // activity twice. Coming back and opening again still works.
+        val nowMs = System.currentTimeMillis()
+        if (lastOpenAccountId == account.id && nowMs - lastOpenAtMs < 1200L) {
+            return true
+        }
+        lastOpenAccountId = account.id
+        lastOpenAtMs = nowMs
         return try {
             startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
             account.lastOpenedAt = System.currentTimeMillis()
@@ -1153,6 +1318,9 @@ class MainActivity : Activity() {
             if (showToast) toast(t.openedNote)
             true
         } catch (e: Exception) {
+            // A failed open never blocks the next try.
+            lastOpenAccountId = null
+            lastOpenAtMs = 0L
             if (showToast) toast(t.cannotOpen)
             false
         }
@@ -1589,8 +1757,18 @@ class MainActivity : Activity() {
     }
 
     /** Add many accounts of one service at once, e.g. Claude 1..17. */
-    private fun showBulkAddDialog(prefillService: Int = 0, prefillCustom: String = "",
+    private fun showBulkAddDialog(prefillService: Int = -1, prefillCustom: String = "",
         prefillUrl: String? = null, prefillCount: String = "") {
+        // A fresh open remembers the last service and count babar used
+        // (phone-only preference, never part of the backup), so adding
+        // the next Muse batch is two taps. Reopening after a cancelled
+        // preview passes explicit values and is never overridden.
+        val startService = if (prefillService >= 0) prefillService
+            else prefs().getInt("bulk_last_service", 0)
+        val startCount = if (prefillCount.isNotEmpty()) prefillCount
+            else prefs().getInt("bulk_last_count", 0)
+                .takeIf { it in 1..Logic.MAX_BULK_ACCOUNTS }
+                ?.toString() ?: ""
         val form = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(18), dp(14), dp(18), dp(6))
@@ -1601,18 +1779,18 @@ class MainActivity : Activity() {
         form.addView(spacer(10))
         form.addView(text(t.service, 14f, pal.text, bold = true))
         val presetNames = Services.presets.map { it.name } + t.customService
-        val serviceSpinner = spinnerOf(presetNames, prefillService.coerceIn(0, presetNames.size - 1))
+        val serviceSpinner = spinnerOf(presetNames, startService.coerceIn(0, presetNames.size - 1))
         form.addView(serviceSpinner)
         form.addView(spacer(10))
         val (customBox, customField) = formField(
             t.customService, t.customServiceHint, prefillCustom
         )
         customBox.visibility =
-            if (prefillService >= Services.presets.size) View.VISIBLE else View.GONE
+            if (startService >= Services.presets.size) View.VISIBLE else View.GONE
         form.addView(customBox)
         val (urlBox, urlField) = formField(
             t.serviceLink, t.serviceLinkHint,
-            prefillUrl ?: Services.presets[prefillService.coerceIn(0, Services.presets.size - 1)].url
+            prefillUrl ?: Services.presets[startService.coerceIn(0, Services.presets.size - 1)].url
         )
         urlField.textDirection = View.TEXT_DIRECTION_LTR
         form.addView(urlBox)
@@ -1639,9 +1817,21 @@ class MainActivity : Activity() {
 
                 override fun onNothingSelected(parent: android.widget.AdapterView<*>?) {}
             }
-        val (countBox, countField) = formField(t.bulkCount, t.bulkCountHint, prefillCount)
+        val (countBox, countField) = formField(t.bulkCount, t.bulkCountHint, startCount)
         countField.inputType = InputType.TYPE_CLASS_NUMBER
         form.addView(countBox)
+        // Quick counts (5 / 10 / 17): one tap fills the count field,
+        // which stays editable for any other number 1..50.
+        form.addView(text(t.bulkQuickCount, 14f, pal.text, bold = true))
+        form.addView(spacer(6))
+        form.addView(row(
+            *Logic.QUICK_BULK_COUNTS.map { quick ->
+                button(quick.toString()) {
+                    countField.setText(quick.toString())
+                    countField.setSelection(countField.text.length)
+                }
+            }.toTypedArray()
+        ))
 
         val scroll = ScrollView(this).apply { addView(form) }
         val dialog = dialogBuilder()
@@ -1708,7 +1898,14 @@ class MainActivity : Activity() {
                 .setTitle(t.bulkAdd)
                 .setCancelable(false)
                 .setMessage(service + " × " + names.size + "\n" + preview)
-                .setPositiveButton(t.save) { _, _ -> createBulkAccounts(service, url, names) }
+                .setPositiveButton(t.save) { _, _ ->
+                    // Remember this service and count for the next batch.
+                    prefs().edit()
+                        .putInt("bulk_last_service", chosen)
+                        .putInt("bulk_last_count", count)
+                        .apply()
+                    createBulkAccounts(service, url, names)
+                }
                 .setNegativeButton(t.cancel) { _, _ ->
                     // Cancel keeps everything typed: reopen the form as it was.
                     showBulkAddDialog(
@@ -1722,8 +1919,13 @@ class MainActivity : Activity() {
     }
 
     private fun createBulkAccounts(service: String, url: String, names: List<String>) {
+        // Idempotent: a double tap on save creates each account once.
+        val toCreate = Logic.bulkNamesToCreate(
+            names, data.accounts.map { it.name }
+        )
+        if (toCreate.isEmpty()) return
         val now = System.currentTimeMillis()
-        for (name in names) {
+        for (name in toCreate) {
             data.accounts.add(
                 Account(
                     id = Logic.newId(), name = name, service = service, url = url,
@@ -1737,11 +1939,11 @@ class MainActivity : Activity() {
         }
         act(
             AllTexts.urdu.actBulkAdded, AllTexts.english.actBulkAdded,
-            service + " × " + names.size
+            service + " × " + toCreate.size
         )
         val saved = save()
         render()
-        if (saved) toast(t.bulkDone + " " + names.size)
+        if (saved) toast(t.bulkDone + " " + toCreate.size)
     }
 
     /** Share many tasks out at once, one per line, to the best free accounts. */
@@ -1826,6 +2028,7 @@ class MainActivity : Activity() {
                     )
                     .append("  ·  ").append(overCapacity.size)
             }
+            var submitted = false
             dialogBuilder()
                 .setTitle(t.bulkTasks)
                 .setCancelable(false)
@@ -1833,6 +2036,9 @@ class MainActivity : Activity() {
                     t.bulkTasksPreview + "\n" + preview + notes.toString()
                 )
                 .setPositiveButton(t.save) { _, _ ->
+                    // Double-tap guard: the plan is saved once only.
+                    if (submitted) return@setPositiveButton
+                    submitted = true
                     val now = System.currentTimeMillis()
                     for ((task, account) in plan) {
                         if (account == null) continue
@@ -2067,6 +2273,19 @@ class MainActivity : Activity() {
 
     private fun renderCommands() {
         for (banner in undoBanners()) content.addView(banner)
+        // The same work hisaab as the dashboard, where the work is.
+        val stats = Logic.stats(data, System.currentTimeMillis())
+        content.addView(
+            text(
+                t.todayCommands + ": " + stats.todayCommands +
+                    "   ·   " + t.pendingShort + ": " + stats.pendingCommands +
+                    "   ·   " + t.runningShort + ": " + stats.runningCommands +
+                    "   ·   " + t.doneToday + ": " + stats.doneToday +
+                    "   ·   " + t.doneTotal + ": " + stats.doneCommands,
+                13.5f, pal.muted, gravity = Gravity.CENTER
+            )
+        )
+        content.addView(spacer(10))
         content.addView(button("+ " + t.addCommand, primary = true) {
             if (data.accounts.isEmpty()) toast(t.noAccountsTitle) else showCommandDialog(null)
         })

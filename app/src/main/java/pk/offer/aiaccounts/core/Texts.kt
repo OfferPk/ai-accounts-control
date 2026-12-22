@@ -210,7 +210,20 @@ data class Texts(
     val importTooMany: String,
     val importOverLimit: String,
     val dataSize: String,
-    val dataSizeWarn: String
+    val dataSizeWarn: String,
+    // v1.12: service summary, credit queue, work split, quick counts.
+    val serviceSummaryTitle: String,
+    val serviceSummaryHint: String,
+    val noService: String,
+    val moreServices: String,
+    val creditQueueTitle: String,
+    val creditNoTime: String,
+    val creditOkDone: String,
+    val pendingShort: String,
+    val runningShort: String,
+    val doneTotal: String,
+    val bulkQuickCount: String,
+    val moreAccounts: String
 )
 
 object AllTexts {
@@ -423,7 +436,19 @@ object AllTexts {
         importTooMany = "اس بیک اپ میں حد سے زیادہ ریکارڈ ہیں، اس لیے پوری فائل واپس نہیں لائی گئی۔ موجودہ ڈیٹا اور فائل دونوں محفوظ ہیں۔ حد سے زیادہ:",
         importOverLimit = "نوٹ: اس بیک اپ میں اکاؤنٹ یا کمانڈ عام حد سے زیادہ ہیں۔ نیا اکاؤنٹ یا نئی کمانڈ تب تک شامل نہیں ہوگی جب تک تعداد حد سے نیچے نہ آ جائے۔ پرانا ڈیٹا حذف نہیں ہوگا۔",
         dataSize = "ڈیٹا کا سائز",
-        dataSizeWarn = "ڈیٹا بہت بڑا ہو گیا ہے۔ اتنا بڑا بیک اپ واپس نہیں لایا جا سکے گا، اور نیا اکاؤنٹ یا نئی کمانڈ اب شامل نہیں ہوگی۔ پہلے بیک اپ بنا لیں، پھر پرانی مکمل کمانڈ حذف کریں۔"
+        dataSizeWarn = "ڈیٹا بہت بڑا ہو گیا ہے۔ اتنا بڑا بیک اپ واپس نہیں لایا جا سکے گا، اور نیا اکاؤنٹ یا نئی کمانڈ اب شامل نہیں ہوگی۔ پہلے بیک اپ بنا لیں، پھر پرانی مکمل کمانڈ حذف کریں۔",
+        serviceSummaryTitle = "سروس کے حساب سے",
+        serviceSummaryHint = "کسی سروس پر دبائیں تو صرف اسی کے اکاؤنٹ نیچے نظر آئیں گے۔ دوبارہ دبانے سے سب واپس آ جائیں گے۔",
+        noService = "سروس نہیں لکھی",
+        moreServices = "مزید سروسز:",
+        creditQueueTitle = "کریڈٹ کم والے اکاؤنٹ، واپسی کے وقت کی ترتیب میں",
+        creditNoTime = "واپسی کا وقت نہیں لکھا",
+        creditOkDone = "کریڈٹ ٹھیک لکھ دیا گیا۔",
+        pendingShort = "باقی",
+        runningShort = "چل رہا",
+        doneTotal = "کل مکمل",
+        bulkQuickCount = "جلدی تعداد چن لیں:",
+        moreAccounts = "مزید اکاؤنٹ:"
     )
 
     val english = Texts(
@@ -635,6 +660,18 @@ object AllTexts {
         importTooMany = "This backup has more records than the limit, so the whole file was not restored. Current data and the file are both safe. Over the limit:",
         importOverLimit = "Note: this backup has more accounts or commands than the usual limit. A new account or command cannot be added until the count comes below the limit. Old data will not be deleted.",
         dataSize = "Data size",
-        dataSizeWarn = "The data has become very large. A backup this large cannot be restored, and a new account or command cannot be added now. Make a backup first, then delete old done commands."
+        dataSizeWarn = "The data has become very large. A backup this large cannot be restored, and a new account or command cannot be added now. Make a backup first, then delete old done commands.",
+        serviceSummaryTitle = "By service",
+        serviceSummaryHint = "Tap a service to see only its accounts below. Tap it again to see all.",
+        noService = "No service written",
+        moreServices = "More services:",
+        creditQueueTitle = "Credit-low accounts, in return-time order",
+        creditNoTime = "No return time written",
+        creditOkDone = "Marked credit OK.",
+        pendingShort = "Pending",
+        runningShort = "Running",
+        doneTotal = "Done total",
+        bulkQuickCount = "Quick count:",
+        moreAccounts = "More accounts:"
     )
 }
