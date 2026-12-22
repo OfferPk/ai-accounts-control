@@ -200,7 +200,17 @@ data class Texts(
     val backupUninstallWarning: String,
     val actRestored: String,
     val deleteCommandBody: String,
-    val undoAccountFirst: String
+    val undoAccountFirst: String,
+    val showMore: String,
+    val fieldTooLong: String,
+    val accountLimitReached: String,
+    val commandLimitReached: String,
+    val bulkTasksTooLong: String,
+    val importTooBig: String,
+    val importTooMany: String,
+    val importOverLimit: String,
+    val dataSize: String,
+    val dataSizeWarn: String
 )
 
 object AllTexts {
@@ -403,7 +413,17 @@ object AllTexts {
         backupUninstallWarning = "ایپ حذف کرنے یا فون بدلنے سے ڈیٹا ختم ہو جائے گا، کیونکہ ڈیٹا صرف اسی فون میں ہے۔ بیک اپ فائل کہیں اور بھی رکھیں۔",
         actRestored = "حذف شدہ واپس لایا گیا",
         deleteCommandBody = "یہ کمانڈ حذف ہو جائے گی۔ آخری حذف شدہ کمانڈ ڈیش بورڈ سے 30 دن کے اندر واپس لائی جا سکتی ہے۔",
-        undoAccountFirst = "پہلے اکاؤنٹ واپس لائیں، پھر یہ کمانڈ واپس آئے گی۔"
+        undoAccountFirst = "پہلے اکاؤنٹ واپس لائیں، پھر یہ کمانڈ واپس آئے گی۔",
+        showMore = "مزید دکھائیں",
+        fieldTooLong = "یہ خانہ بہت لمبا ہے۔ زیادہ سے زیادہ حروف:",
+        accountLimitReached = "اکاؤنٹس کی حد پوری ہو گئی ہے۔ نیا اکاؤنٹ شامل کرنے سے پہلے کوئی پرانا اکاؤنٹ حذف کریں۔ حد:",
+        commandLimitReached = "کمانڈ کی حد پوری ہو گئی ہے۔ نئی کمانڈ سے پہلے پرانی مکمل کمانڈ حذف کریں۔ حد:",
+        bulkTasksTooLong = "بہت لمبی سطریں اس بار نہیں لی گئیں، وہ واپس دکھا دی گئی ہیں، کھوئی نہیں۔ ایک کام زیادہ سے زیادہ حروف:",
+        importTooBig = "یہ فائل بہت بڑی ہے، اس لیے واپس نہیں لائی گئی۔ موجودہ ڈیٹا محفوظ ہے۔ زیادہ سے زیادہ سائز: 5 MB",
+        importTooMany = "اس بیک اپ میں حد سے زیادہ ریکارڈ ہیں، اس لیے پوری فائل واپس نہیں لائی گئی۔ موجودہ ڈیٹا اور فائل دونوں محفوظ ہیں۔ حد سے زیادہ:",
+        importOverLimit = "نوٹ: اس بیک اپ میں اکاؤنٹ یا کمانڈ عام حد سے زیادہ ہیں۔ نیا اکاؤنٹ یا نئی کمانڈ تب تک شامل نہیں ہوگی جب تک تعداد حد سے نیچے نہ آ جائے۔ پرانا ڈیٹا حذف نہیں ہوگا۔",
+        dataSize = "ڈیٹا کا سائز",
+        dataSizeWarn = "ڈیٹا بہت بڑا ہو گیا ہے۔ اتنا بڑا بیک اپ واپس نہیں لایا جا سکے گا، اور نیا اکاؤنٹ یا نئی کمانڈ اب شامل نہیں ہوگی۔ پہلے بیک اپ بنا لیں، پھر پرانی مکمل کمانڈ حذف کریں۔"
     )
 
     val english = Texts(
@@ -605,6 +625,16 @@ object AllTexts {
         backupUninstallWarning = "Deleting the app or changing phone will erase the data, because it lives only on this phone. Keep a backup file somewhere else too.",
         actRestored = "Deleted item restored",
         deleteCommandBody = "This command will be deleted. The most recently deleted command can be brought back from the dashboard within 30 days.",
-        undoAccountFirst = "Bring the account back first, then this command can return."
+        undoAccountFirst = "Bring the account back first, then this command can return.",
+        showMore = "Show more",
+        fieldTooLong = "This field is too long. Maximum characters:",
+        accountLimitReached = "The account limit is reached. Delete an old account before adding a new one. Limit:",
+        commandLimitReached = "The command limit is reached. Delete old done commands before adding a new one. Limit:",
+        bulkTasksTooLong = "Lines that were too long were not taken this time; they are shown again, not lost. Maximum characters per task:",
+        importTooBig = "This file is too large, so it was not restored. Current data is safe. Maximum size: 5 MB",
+        importTooMany = "This backup has more records than the limit, so the whole file was not restored. Current data and the file are both safe. Over the limit:",
+        importOverLimit = "Note: this backup has more accounts or commands than the usual limit. A new account or command cannot be added until the count comes below the limit. Old data will not be deleted.",
+        dataSize = "Data size",
+        dataSizeWarn = "The data has become very large. A backup this large cannot be restored, and a new account or command cannot be added now. Make a backup first, then delete old done commands."
     )
 }

@@ -58,6 +58,17 @@ so a new version installs over the old one and your data stays.
   commands) and the most recently deleted command can each be brought
   back from the dashboard within 30 days. Deleting all data also clears
   these undo copies, so erased data stays erased.
+- Long lists stay fast: dashboard, commands and activity show one page
+  of 50 cards at a time with the exact shown/total on the "Show more"
+  button, and every count is worked out in a single pass.
+- Safety limits stop only NEW records, never old data: at most 1000
+  accounts and 10000 commands, field length limits with a clear message
+  (an already-longer old value can be kept or shortened, never silently
+  cut), and new records pause when the backup file would pass 4.5 MB so
+  it always fits back through the 5 MB import cap. A backup beyond the
+  hard ceiling (5000 accounts / 30000 commands) is refused as a whole
+  file with the exact over-limit count; current data stays safe.
+  Settings shows the data size and counts.
 
 ## Honest limits — اہم اطلاع
 

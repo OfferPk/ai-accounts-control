@@ -13,7 +13,13 @@ object Store {
     const val SCHEMA = 1
     const val APP_TAG = "ai-accounts-control"
 
-    fun toJson(data: AppData, exportedAt: Long): String {
+    /**
+     * [pretty] is for the backup file babar keeps and shares, so it stays
+     * readable. The phone's own copy, undo slots and snapshots use the
+     * compact form: same schema 1, roughly a quarter smaller, faster to
+     * write on every change.
+     */
+    fun toJson(data: AppData, exportedAt: Long, pretty: Boolean = true): String {
         val root = JSONObject()
         root.put("app", APP_TAG)
         root.put("schema", SCHEMA)
@@ -62,7 +68,7 @@ object Store {
         }
         root.put("activity", activity)
 
-        return root.toString(2)
+        return if (pretty) root.toString(2) else root.toString()
     }
 
     /**
@@ -76,7 +82,8 @@ object Store {
                 commands = data.commands.filter { it.accountId == account.id }
                     .toMutableList()
             ),
-            deletedAt
+            deletedAt,
+            pretty = false
         )
 
     /**
@@ -92,20 +99,38 @@ object Store {
                 else mutableListOf(account),
                 commands = mutableListOf(command)
             ),
-            deletedAt
+            deletedAt,
+            pretty = false
         )
     }
 
-    /** What a backup parse kept and what it had to skip, counted exactly. */
+    /**
+     * What a backup parse kept and what it had to skip, counted exactly.
+     *
+     * [oversizeTotal] counts records and fields beyond the import hard
+     * ceiling. The parsed data is still returned in full, so the load and
+     * undo paths can never lose the app's own data; only the import flow
+     * refuses the whole file, with this exact count, before any snapshot
+     * is taken. [overUiLimit] means the counts are above the new-record
+     * limit but inside the hard ceiling: import is allowed and the
+     * preview warns that new records wait until the count comes down.
+     */
     data class ParseReport(
         val data: AppData,
         val exportedAt: Long,
         val droppedAccounts: Int,
         val droppedCommands: Int,
         val droppedActivity: Int,
-        val duplicateNames: Int
+        val duplicateNames: Int,
+        val oversizeAccounts: Int = 0,
+        val oversizeCommands: Int = 0,
+        val oversizeFields: Int = 0
     ) {
         val droppedTotal: Int get() = droppedAccounts + droppedCommands + droppedActivity
+        val oversizeTotal: Int get() = oversizeAccounts + oversizeCommands + oversizeFields
+        val overUiLimit: Boolean
+            get() = data.accounts.size > Logic.MAX_ACCOUNTS ||
+                data.commands.size > Logic.MAX_COMMANDS
     }
 
     /**
@@ -139,6 +164,13 @@ object Store {
         var droppedAccounts = 0
         var droppedCommands = 0
         var droppedActivity = 0
+        // Hard-ceiling counts only; parsing itself never drops a record
+        // for size, so load/undo always get the full data back.
+        val oversizeAccounts =
+            (accountsJson.length() - Logic.MAX_IMPORT_ACCOUNTS).coerceAtLeast(0)
+        val oversizeCommands =
+            (commandsJson.length() - Logic.MAX_IMPORT_COMMANDS).coerceAtLeast(0)
+        var oversizeFields = 0
 
         val data = AppData()
         val seenAccountIds = mutableSetOf<String>()
@@ -147,6 +179,17 @@ object Store {
             if (o == null) { droppedAccounts++; continue }
             val id = o.optString("id").trim()
             val name = o.optString("name").trim()
+            if (id.length > Logic.MAX_IMPORT_ID_CHARS) oversizeFields++
+            if (name.length > Logic.MAX_IMPORT_NAME_CHARS) oversizeFields++
+            if (o.optString("service").trim().length >
+                Logic.MAX_IMPORT_SERVICE_CHARS
+            ) oversizeFields++
+            if (o.optString("url").length > Logic.MAX_IMPORT_LINK_CHARS) {
+                oversizeFields++
+            }
+            if (o.optString("creditNote").length >
+                Logic.MAX_IMPORT_CREDIT_NOTE_CHARS
+            ) oversizeFields++
             if (id.isEmpty() || name.isEmpty() || !seenAccountIds.add(id)) {
                 droppedAccounts++; continue
             }
@@ -165,16 +208,20 @@ object Store {
                     state = state,
                     creditNote = o.optString("creditNote"),
                     creditLow = o.optBoolean("creditLow", false),
-                    createdAt = o.optLong("createdAt", 0L),
+                    // Every timestamp is kept inside 1970..2100, so an
+                    // absurd hand-edited value cannot overflow time math.
+                    createdAt = Logic.coerceTimestamp(o.optLong("createdAt", 0L)),
                     // Additive field: old backups without it read as 0 (no time set).
-                    // Cap absurd hand-edited values so time-left math cannot overflow.
-                    creditResetAt = o.optLong("creditResetAt", 0L)
-                        .coerceIn(0L, 4_102_444_800_000L),
+                    creditResetAt = Logic.coerceTimestamp(
+                        o.optLong("creditResetAt", 0L)
+                    ),
                     // Additive fields: old backups without them read as 0.
-                    lastOpenedAt = o.optLong("lastOpenedAt", 0L)
-                        .coerceIn(0L, 4_102_444_800_000L),
-                    stateSince = o.optLong("stateSince", 0L)
-                        .coerceIn(0L, 4_102_444_800_000L)
+                    lastOpenedAt = Logic.coerceTimestamp(
+                        o.optLong("lastOpenedAt", 0L)
+                    ),
+                    stateSince = Logic.coerceTimestamp(
+                        o.optLong("stateSince", 0L)
+                    )
                 )
             )
         }
@@ -186,10 +233,17 @@ object Store {
             val id = o.optString("id").trim()
             val accountId = o.optString("accountId").trim()
             val commandText = o.optString("text")
+            if (id.length > Logic.MAX_IMPORT_ID_CHARS) oversizeFields++
+            if (accountId.length > Logic.MAX_IMPORT_ID_CHARS) oversizeFields++
+            if (commandText.length > Logic.MAX_IMPORT_COMMAND_CHARS) {
+                oversizeFields++
+            }
             if (id.isEmpty() || commandText.isBlank() || !seenCommandIds.add(id)) {
                 droppedCommands++; continue
             }
-            if (data.accountById(accountId) == null) { droppedCommands++; continue }
+            // Orphan check against the accepted-id set, not a fresh scan
+            // of every account for every command.
+            if (accountId !in seenAccountIds) { droppedCommands++; continue }
             val status = try {
                 CommandStatus.valueOf(o.optString("status"))
             } catch (e: Exception) {
@@ -201,39 +255,51 @@ object Store {
                     accountId = accountId,
                     text = commandText,
                     status = status,
-                    createdAt = o.optLong("createdAt", 0L),
-                    updatedAt = o.optLong("updatedAt", o.optLong("createdAt", 0L))
+                    createdAt = Logic.coerceTimestamp(o.optLong("createdAt", 0L)),
+                    updatedAt = Logic.coerceTimestamp(
+                        o.optLong("updatedAt", o.optLong("createdAt", 0L))
+                    )
                 )
             )
         }
 
         for (i in 0 until activityJson.length()) {
-            if (data.activity.size >= Logic.MAX_ACTIVITY) {
-                droppedActivity += activityJson.length() - i
-                break
-            }
             val o = activityJson.optJSONObject(i)
             if (o == null) { droppedActivity++; continue }
             val urdu = o.optString("urdu")
             val english = o.optString("english")
+            if (o.optString("id").length > Logic.MAX_IMPORT_ID_CHARS) {
+                oversizeFields++
+            }
+            if (urdu.length > Logic.MAX_IMPORT_ACTIVITY_CHARS) oversizeFields++
+            if (english.length > Logic.MAX_IMPORT_ACTIVITY_CHARS) oversizeFields++
+            // Activity beyond the kept 200 is dropped and counted, as
+            // before; the loop still finishes so oversize fields in the
+            // dropped tail are counted exactly too.
+            if (data.activity.size >= Logic.MAX_ACTIVITY) {
+                droppedActivity++; continue
+            }
             if (urdu.isBlank() && english.isBlank()) { droppedActivity++; continue }
             data.activity.add(
                 ActivityItem(
                     id = o.optString("id").ifBlank { Logic.newId() },
                     urdu = urdu,
                     english = english,
-                    at = o.optLong("at", 0L)
+                    at = Logic.coerceTimestamp(o.optLong("at", 0L))
                 )
             )
         }
-        val nameCounts = data.accounts.groupingBy { it.name.trim().lowercase() }.eachCount()
+        val nameCounts = data.accounts.groupingBy { Logic.nameKey(it.name) }.eachCount()
         return ParseReport(
             data = data,
-            exportedAt = root.optLong("exportedAt", 0L),
+            exportedAt = Logic.coerceTimestamp(root.optLong("exportedAt", 0L)),
             droppedAccounts = droppedAccounts,
             droppedCommands = droppedCommands,
             droppedActivity = droppedActivity,
-            duplicateNames = nameCounts.values.sumOf { it - 1 }
+            duplicateNames = nameCounts.values.sumOf { it - 1 },
+            oversizeAccounts = oversizeAccounts,
+            oversizeCommands = oversizeCommands,
+            oversizeFields = oversizeFields
         )
     }
 }

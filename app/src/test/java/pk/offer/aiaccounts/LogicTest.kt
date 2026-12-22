@@ -707,4 +707,235 @@ class LogicTest {
         assertTrue(AllTexts.urdu.deleteAllBody.contains("واپس لانے والی نقلیں"))
         assertTrue(AllTexts.english.deleteAllBody.contains("undo copies"))
     }
+
+    // ---------- v1.11 data limits + single-pass counts ----------
+
+    @Test
+    fun accountCountsMatchHelpersAndSkipOrphans() {
+        val data = AppData(
+            accounts = mutableListOf(account("a1"), account("a2")),
+            commands = mutableListOf(
+                command("c1", "a1", now),
+                CommandItem(
+                    "c2", "a1", "old", CommandStatus.DONE, yesterday, now
+                ),
+                command("c3", "a2", now, CommandStatus.RUNNING),
+                command("c4", "missing", now)
+            )
+        )
+        val counts = Logic.accountCounts(data, now)
+        assertEquals(2, counts.size)
+        assertFalse(counts.containsKey("missing"))
+        val a1 = counts["a1"]!!
+        assertEquals(1, a1.today)
+        assertEquals(2, a1.total)
+        assertEquals(1, a1.active)
+        assertEquals(now, a1.lastAt)
+        // The one-pass map agrees with the single-account helpers.
+        assertEquals(Logic.todayCountFor(data, "a1", now), a1.today)
+        assertEquals(Logic.totalCountFor(data, "a1"), a1.total)
+        assertEquals(Logic.activeCountFor(data, "a1"), a1.active)
+        assertEquals(Logic.lastCommandAt(data, "a1"), a1.lastAt)
+        assertEquals(1, counts["a2"]!!.today)
+        // An account with no commands counts zero, never missing.
+        val empty = Logic.accountCounts(
+            AppData(accounts = mutableListOf(account("a9"))), now
+        )["a9"]!!
+        assertEquals(0, empty.total)
+        assertNull(empty.lastAt)
+    }
+
+    @Test
+    fun statsDayBoundaryExactAndOrphansNotCounted() {
+        val dayStart = Logic.startOfDay(now)
+        val dayEnd = Logic.tonightResetAt(now)
+        val data = AppData(
+            accounts = mutableListOf(account("a1")),
+            commands = mutableListOf(
+                command("c1", "a1", dayStart),
+                command("c2", "a1", dayStart - 1),
+                command("c3", "a1", dayEnd),
+                command("c4", "missing", dayStart + 1000),
+                CommandItem(
+                    "c5", "a1", "done", CommandStatus.DONE,
+                    yesterday, dayStart + 1000
+                )
+            )
+        )
+        val stats = Logic.stats(data, now)
+        assertEquals(1, stats.todayCommands)
+        assertEquals(3, stats.activeCommands)
+        assertEquals(1, stats.doneToday)
+    }
+
+    @Test
+    fun suggestBestTieBreaksByIdleThenNaturalName() {
+        // Same active/today/last time: natural name decides, 2 before 10.
+        val data = AppData(
+            accounts = mutableListOf(
+                account("a10", "Claude 10"), account("a2", "Claude 2")
+            ),
+            commands = mutableListOf(
+                command("c1", "a10", yesterday, CommandStatus.DONE),
+                command("c2", "a2", yesterday, CommandStatus.DONE)
+            )
+        )
+        assertEquals("a2", Logic.suggestBest(data, now)?.id)
+        // Longest idle wins before the name is even looked at.
+        val idle = AppData(
+            accounts = mutableListOf(
+                account("x", "Claude 1"), account("y", "Claude 9")
+            ),
+            commands = mutableListOf(
+                command("c1", "x", yesterday, CommandStatus.DONE),
+                command(
+                    "c2", "y", yesterday - 24L * 60 * 60 * 1000,
+                    CommandStatus.DONE
+                )
+            )
+        )
+        assertEquals("y", Logic.suggestBest(idle, now)?.id)
+    }
+
+    @Test
+    fun distributeExtraLoadTieBreaksStayStable() {
+        val free = AppData(
+            accounts = mutableListOf(
+                account("a1", "Claude 1"), account("a2", "Claude 2")
+            )
+        )
+        val plan = Logic.distributeTasks(
+            free, listOf("one", "two", "three", "four"), null, now
+        )
+        assertEquals(
+            listOf("a1", "a2", "a1", "a2"), plan.map { it.second?.id }
+        )
+        // a1 already busy from yesterday: first task to a2, then the
+        // extra load makes a1 the lighter one for today.
+        val busy = AppData(
+            accounts = mutableListOf(
+                account("a1", "Claude 1"), account("a2", "Claude 2")
+            ),
+            commands = mutableListOf(command("c1", "a1", yesterday))
+        )
+        val plan2 = Logic.distributeTasks(busy, listOf("one", "two"), null, now)
+        assertEquals(listOf("a2", "a1"), plan2.map { it.second?.id })
+    }
+
+    @Test
+    fun limitsAreOrderedAndBackupFitsImportCap() {
+        assertTrue(Logic.MAX_ACCOUNTS < Logic.MAX_IMPORT_ACCOUNTS)
+        assertTrue(Logic.MAX_COMMANDS < Logic.MAX_IMPORT_COMMANDS)
+        assertTrue(Logic.MAX_NAME_CHARS < Logic.MAX_IMPORT_NAME_CHARS)
+        assertTrue(Logic.MAX_SERVICE_CHARS < Logic.MAX_IMPORT_SERVICE_CHARS)
+        assertTrue(Logic.MAX_LINK_CHARS < Logic.MAX_IMPORT_LINK_CHARS)
+        assertTrue(
+            Logic.MAX_CREDIT_NOTE_CHARS < Logic.MAX_IMPORT_CREDIT_NOTE_CHARS
+        )
+        assertTrue(Logic.MAX_COMMAND_CHARS < Logic.MAX_IMPORT_COMMAND_CHARS)
+        assertEquals(50, Logic.PAGE_SIZE)
+        // New records stop at 4.5 MB so the backup fits the 5 MB import.
+        assertTrue(Logic.MAX_BACKUP_BYTES_FOR_NEW < 5 * 1024 * 1024)
+        assertFalse(
+            Logic.backupTooLargeForNew(Logic.MAX_BACKUP_BYTES_FOR_NEW)
+        )
+        assertTrue(
+            Logic.backupTooLargeForNew(Logic.MAX_BACKUP_BYTES_FOR_NEW + 1)
+        )
+        assertEquals("512 B", Logic.formatDataSize(512))
+        assertEquals("2 KB", Logic.formatDataSize(2048))
+        assertEquals("1.5 MB", Logic.formatDataSize(1536 * 1024))
+        assertEquals(120, Logic.fieldLimit(Logic.FieldKind.NAME))
+        assertEquals(8000, Logic.fieldLimit(Logic.FieldKind.COMMAND_TEXT))
+    }
+
+    @Test
+    fun grandfatherFieldRuleKeepsOrShortensNeverLengthens() {
+        val kind = Logic.FieldKind.NAME
+        assertFalse(Logic.fieldTooLong(kind, "x".repeat(120), null))
+        assertTrue(Logic.fieldTooLong(kind, "x".repeat(121), null))
+        // Already longer than the limit: unchanged or shorter is fine,
+        // even with different words; one character longer is refused.
+        val old = "a".repeat(200)
+        assertFalse(Logic.fieldTooLong(kind, "b".repeat(200), old))
+        assertFalse(Logic.fieldTooLong(kind, "b".repeat(199), old))
+        assertFalse(Logic.fieldTooLong(kind, "Claude 1", old))
+        assertTrue(Logic.fieldTooLong(kind, "b".repeat(201), old))
+        assertTrue(
+            Logic.fieldTooLong(
+                Logic.FieldKind.COMMAND_TEXT, "x".repeat(8001), null
+            )
+        )
+    }
+
+    @Test
+    fun capacityRemainingIsExactAndNeverNegative() {
+        assertEquals(1000, Logic.remainingAccounts(0))
+        assertEquals(1, Logic.remainingAccounts(999))
+        assertEquals(0, Logic.remainingAccounts(1000))
+        // Imported over the limit: nothing new, old data untouched.
+        assertEquals(0, Logic.remainingAccounts(1500))
+        assertEquals(10000, Logic.remainingCommands(0))
+        assertEquals(1, Logic.remainingCommands(9999))
+        assertEquals(0, Logic.remainingCommands(30000))
+    }
+
+    @Test
+    fun bulkTaskTooLongLinesCountedSeparately() {
+        val raw = (listOf("one", "x".repeat(1001)) +
+            (1..21).map { "task $it" }).joinToString("\n")
+        val result = Logic.parseTaskLinesResult(raw)
+        assertEquals(Logic.MAX_BULK_TASKS, result.tasks.size)
+        assertEquals(2, result.droppedCount)
+        assertEquals(1, result.tooLongCount)
+        assertEquals(1001, result.tooLongLines[0].length)
+        // Exactly at the limit is a normal task.
+        val atLimit = Logic.parseTaskLinesResult("y".repeat(1000))
+        assertEquals(1, atLimit.tasks.size)
+        assertEquals(0, atLimit.tooLongCount)
+        // Too-long lines never eat the 20-task allowance.
+        val mixed = Logic.parseTaskLinesResult(
+            "z".repeat(1001) + "\n" + (1..20).joinToString("\n") { "t$it" }
+        )
+        assertEquals(20, mixed.tasks.size)
+        assertEquals(0, mixed.droppedCount)
+        assertEquals(1, mixed.tooLongCount)
+    }
+
+    @Test
+    fun accountsByIdFirstWinsAndNameKeyNormalises() {
+        val first = account("a1", "Claude 1")
+        val second = account("a1", "Claude 2")
+        val byId = Logic.accountsById(
+            AppData(accounts = mutableListOf(first, second, account("a2")))
+        )
+        assertEquals(2, byId.size)
+        assertEquals("Claude 1", byId["a1"]?.name)
+        assertEquals("claude 1", Logic.nameKey("  Claude   1 "))
+        assertEquals(Logic.nameKey("Claude 1"), Logic.nameKey("claude  1"))
+    }
+
+    @Test
+    fun normalizedSearchAndPageWindowExact() {
+        assertEquals("claude", Logic.normalizedQuery("  CLAUDE "))
+        val acc = account("a1", "Claude 1")
+        assertTrue(Logic.accountMatchesSearch(acc, "claude"))
+        assertTrue(Logic.accountMatchesSearch(acc, ""))
+        assertFalse(Logic.accountMatchesSearch(acc, "gemini"))
+        val cmd = CommandItem(
+            "c1", "a1", "Report banao", CommandStatus.PENDING, now, now
+        )
+        assertTrue(Logic.commandMatchesNormalized(cmd, acc, "report"))
+        assertTrue(Logic.commandMatchesNormalized(cmd, acc, "claude 1"))
+        assertFalse(Logic.commandMatchesNormalized(cmd, acc, "gemini"))
+        val window = Logic.pageWindow(213, 50)
+        assertEquals(50, window.shown)
+        assertEquals(213, window.total)
+        assertTrue(window.hasMore)
+        assertEquals(213, Logic.pageWindow(213, 999).shown)
+        assertFalse(Logic.pageWindow(213, 999).hasMore)
+        assertEquals(0, Logic.pageWindow(0, 50).shown)
+        assertEquals(100, Logic.nextPageShown(50, 213))
+        assertEquals(213, Logic.nextPageShown(200, 213))
+    }
 }
