@@ -7,12 +7,15 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import pk.offer.aiaccounts.core.Account
 import pk.offer.aiaccounts.core.AccountState
+import pk.offer.aiaccounts.core.ActivityKind
+import pk.offer.aiaccounts.core.AgentRole
 import pk.offer.aiaccounts.core.AllTexts
 import pk.offer.aiaccounts.core.AppData
 import pk.offer.aiaccounts.core.CommandItem
 import pk.offer.aiaccounts.core.CommandStatus
 import pk.offer.aiaccounts.core.Logic
 import pk.offer.aiaccounts.core.PaletteColors
+import pk.offer.aiaccounts.core.ProjectKind
 import pk.offer.aiaccounts.core.Services
 
 class LogicTest {
@@ -1134,5 +1137,296 @@ class LogicTest {
             assertTrue(englishText.isNotBlank())
             assertTrue(urduText != englishText)
         }
+    }
+
+    // ---------- Muse Army Command Center (v1.20) ----------
+
+    private fun agent(
+        id: String, role: AgentRole, project: ProjectKind = ProjectKind.GENERAL,
+        on: Boolean = true, state: AccountState = AccountState.OPEN,
+        creditLow: Boolean = false, url: String = "https://claude.ai"
+    ) = Account(
+        id, id, "Claude", url, on, state, "", creditLow, yesterday,
+        role = role, project = project
+    )
+
+    @Test
+    fun museIsFirstPreset() {
+        assertEquals("Muse", Services.presets.first().name)
+        assertEquals("https://muse.ai", Services.presets.first().url)
+        assertEquals(
+            listOf("Muse", "Claude", "Gemini", "ChatGPT"),
+            Services.presets.take(4).map { it.name }
+        )
+    }
+
+    @Test
+    fun railStatusColours() {
+        assertEquals(
+            Logic.RailStatus.READY,
+            Logic.railStatus(agent("a", AgentRole.ISP), now)
+        )
+        assertEquals(
+            Logic.RailStatus.CREDIT_LOW,
+            Logic.railStatus(agent("b", AgentRole.ISP, creditLow = true), now)
+        )
+        assertEquals(
+            Logic.RailStatus.RESTING,
+            Logic.railStatus(agent("c", AgentRole.ISP, on = false), now)
+        )
+        assertEquals(
+            Logic.RailStatus.RESTING,
+            Logic.railStatus(
+                agent("d", AgentRole.ISP, state = AccountState.CLOSED), now
+            )
+        )
+        assertEquals(
+            Logic.RailStatus.RESTING,
+            Logic.railStatus(
+                agent("e", AgentRole.ISP, state = AccountState.PERMISSION), now
+            )
+        )
+        // OFF and credit-low together is resting, not yellow.
+        assertEquals(
+            Logic.RailStatus.RESTING,
+            Logic.railStatus(
+                agent("f", AgentRole.ISP, on = false, creditLow = true), now
+            )
+        )
+        // A credit mark whose return time passed is ready again.
+        val back = agent("g", AgentRole.ISP, creditLow = true)
+            .copy(creditResetAt = now - 1000L)
+        assertEquals(Logic.RailStatus.READY, Logic.railStatus(back, now))
+        assertEquals("C", Logic.initialFor("claude 1"))
+        assertEquals("م", Logic.initialFor("میوزک والا"))
+        assertEquals("?", Logic.initialFor("   "))
+    }
+
+    @Test
+    fun autoPickSquadReadyRoleVarietyAndProject() {
+        val data = AppData(
+            accounts = mutableListOf(
+                agent("isp1", AgentRole.ISP, ProjectKind.ISP),
+                agent("isp2", AgentRole.ISP, ProjectKind.GENERAL),
+                agent("cmd", AgentRole.COMMANDER, ProjectKind.ISP),
+                agent("qa", AgentRole.QA, ProjectKind.ISP),
+                agent("mus", AgentRole.MUSIC, ProjectKind.MUSIC),
+                agent("scr", AgentRole.SCRAPER, ProjectKind.SCRAPER),
+                agent("res", AgentRole.RESEARCHER, ProjectKind.ISP),
+                agent("low", AgentRole.ISP, ProjectKind.ISP, creditLow = true),
+                agent("off", AgentRole.QA, ProjectKind.ISP, on = false),
+                agent("nolink", AgentRole.ISP, ProjectKind.ISP, url = "")
+            ),
+            commands = mutableListOf(
+                command("c1", "isp1", now, CommandStatus.RUNNING),
+                command("c2", "isp1", now, CommandStatus.PENDING)
+            )
+        )
+        val squad = Logic.autoPickSquad(data, ProjectKind.ISP, now)
+        assertEquals(Logic.MAX_SQUAD, squad.size)
+        val ids = squad.map { it.account.id }
+        // Ready only: credit-low, OFF and link-less never picked.
+        assertFalse("low" in ids)
+        assertFalse("off" in ids)
+        assertFalse("nolink" in ids)
+        // Role variety for ISP: specialist, commander, QA present.
+        assertTrue("cmd" in ids)
+        assertTrue("qa" in ids)
+        assertTrue(ids.any { it == "isp1" || it == "isp2" })
+        // ISP specialist comes first in display order.
+        assertEquals(AgentRole.ISP, squad.first().account.role)
+        // Reasons are stated, project match only where true.
+        val cmdPick = squad.first { it.account.id == "cmd" }
+        assertTrue(Logic.SquadReason.READY in cmdPick.reasons)
+        assertTrue(Logic.SquadReason.PROJECT_MATCH in cmdPick.reasons)
+        assertTrue(Logic.SquadReason.LIGHT_LOAD in cmdPick.reasons)
+        val busyPick = squad.firstOrNull { it.account.id == "isp1" }
+        if (busyPick != null) {
+            assertFalse(Logic.SquadReason.LIGHT_LOAD in busyPick.reasons)
+        }
+    }
+
+    @Test
+    fun autoPickSquadEmptyWhenNobodyReadyAndCapsSize() {
+        val none = AppData(
+            accounts = mutableListOf(
+                agent("a", AgentRole.ISP, on = false),
+                agent("b", AgentRole.QA, creditLow = true)
+            )
+        )
+        assertTrue(Logic.autoPickSquad(none, ProjectKind.ISP, now).isEmpty())
+        val many = AppData(
+            accounts = (1..9).map {
+                agent("a$it", AgentRole.ISP, ProjectKind.ISP)
+            }.toMutableList()
+        )
+        assertEquals(5, Logic.autoPickSquad(many, ProjectKind.ISP, now).size)
+        assertEquals(
+            2, Logic.autoPickSquad(many, ProjectKind.ISP, now, maxAgents = 2).size
+        )
+        assertTrue(
+            Logic.autoPickSquad(many, ProjectKind.ISP, now, maxAgents = 0).isEmpty()
+        )
+    }
+
+    @Test
+    fun missionPromptPerRoleBothLanguages() {
+        val isp = agent("Claude 1", AgentRole.ISP, ProjectKind.ISP)
+        val qa = agent("Gemini 1", AgentRole.QA, ProjectKind.ISP)
+        val urduPrompt = Logic.missionPrompt(
+            isp, "بل یاد دہانی بناؤ", ProjectKind.ISP, urdu = true
+        )
+        assertTrue(urduPrompt.contains("چیف کا مشن"))
+        assertTrue(urduPrompt.contains("آئی ایس پی"))
+        assertTrue(urduPrompt.contains("بل یاد دہانی بناؤ"))
+        assertTrue(urduPrompt.contains("پاس ورڈ"))
+        val englishPrompt = Logic.missionPrompt(
+            qa, "Check the reminder", ProjectKind.ISP, urdu = false
+        )
+        assertTrue(englishPrompt.contains("You are QA"))
+        assertTrue(englishPrompt.contains("Check the reminder"))
+        assertTrue(englishPrompt.contains("password"))
+        assertTrue(englishPrompt != urduPrompt)
+        // Every role gets its own instruction, blank mission is empty.
+        val instructions = AgentRole.values()
+            .map { Logic.roleInstruction(it, false) }
+        assertEquals(instructions.size, instructions.toSet().size)
+        assertEquals("", Logic.missionPrompt(isp, "   ", ProjectKind.ISP, true))
+    }
+
+    @Test
+    fun handoffPromptKeepsReplyVerbatim() {
+        val from = agent("Claude 1", AgentRole.ISP)
+        val to = agent("Gemini 1", AgentRole.QA)
+        val reply = "کام مکمل ہوا۔\nPR نمبر 13، ٹیسٹ 75/75۔"
+        val prompt = Logic.handoffPrompt(
+            from, to, ProjectKind.ISP, reply, urdu = true
+        )
+        assertTrue(prompt.contains(reply))
+        assertTrue(prompt.contains("Claude 1"))
+        assertTrue(prompt.contains("Gemini 1"))
+        assertTrue(prompt.contains("حوالگی"))
+        val english = Logic.handoffPrompt(
+            from, to, ProjectKind.MUSIC, "Done, tests pass.", urdu = false
+        )
+        assertTrue(english.contains("Done, tests pass."))
+        assertTrue(english.contains("Music"))
+        assertEquals(
+            "", Logic.handoffPrompt(from, to, ProjectKind.ISP, "  ", true)
+        )
+    }
+
+    @Test
+    fun activityFeedProjectFilterAndOrder() {
+        val data = AppData()
+        Logic.addActivity(data, "پرانا", "old general", now - 3000L)
+        Logic.addActivity(
+            data, "مشن", "isp mission", now - 1000L,
+            ProjectKind.ISP, ActivityKind.MISSION
+        )
+        Logic.addActivity(
+            data, "حوالگی", "music handoff", now - 2000L,
+            ProjectKind.MUSIC, ActivityKind.HANDOFF
+        )
+        Logic.addActivity(
+            data, "مکمل", "isp done", now,
+            ProjectKind.ISP, ActivityKind.DONE
+        )
+        val all = Logic.activityFeed(data, null)
+        assertEquals(
+            listOf("isp done", "isp mission", "music handoff", "old general"),
+            all.map { it.english }
+        )
+        assertEquals(
+            listOf("isp done", "isp mission"),
+            Logic.activityFeed(data, ProjectKind.ISP).map { it.english }
+        )
+        // Old line without a project shows under General only.
+        assertEquals(
+            listOf("old general"),
+            Logic.activityFeed(data, ProjectKind.GENERAL).map { it.english }
+        )
+        assertTrue(Logic.activityFeed(data, ProjectKind.SCRAPER).isEmpty())
+        // Stored order untouched by the feed sort.
+        assertEquals("isp done", data.activity.first().english)
+    }
+
+    @Test
+    fun roleAndProjectSafeParsing() {
+        assertEquals(AgentRole.ISP, Logic.roleFromName(null))
+        assertEquals(AgentRole.ISP, Logic.roleFromName(""))
+        assertEquals(AgentRole.ISP, Logic.roleFromName("CODER"))
+        assertEquals(AgentRole.QA, Logic.roleFromName(" qa "))
+        assertEquals(AgentRole.COMMANDER, Logic.roleFromName("COMMANDER"))
+        assertEquals(ProjectKind.GENERAL, Logic.projectFromName("nope"))
+        assertEquals(ProjectKind.MUSIC, Logic.projectFromName("music"))
+        assertEquals(ActivityKind.WORK, Logic.activityKindFromName(null))
+        assertEquals(ActivityKind.CREDIT, Logic.activityKindFromName("CREDIT"))
+    }
+
+    @Test
+    fun bulkSquadShareByRoleAndLoad() {
+        assertEquals(AgentRole.ISP, Logic.roleForTask("Fix the ISP bill list"))
+        assertEquals(AgentRole.MUSIC, Logic.roleForTask("گانا ڈاؤن لوڈ ٹھیک کرو"))
+        assertEquals(AgentRole.QA, Logic.roleForTask("Test the new screen"))
+        assertEquals(null, Logic.roleForTask("Do the thing"))
+        val isp = agent("isp", AgentRole.ISP, ProjectKind.ISP)
+        val qa = agent("qa", AgentRole.QA, ProjectKind.ISP)
+        val data = AppData(accounts = mutableListOf(isp, qa))
+        val plan = Logic.distributeToSquad(
+            data,
+            listOf("Fix ISP dues", "Check and test it", "Another job"),
+            listOf(isp, qa), now
+        )
+        assertEquals("isp", plan[0].second?.id)
+        assertEquals("qa", plan[1].second?.id)
+        assertTrue(plan[2].second != null)
+        // Empty squad: every task unassigned, none dropped.
+        val none = Logic.distributeToSquad(data, listOf("x", "y"), emptyList(), now)
+        assertEquals(2, none.size)
+        assertTrue(none.all { it.second == null })
+    }
+
+    @Test
+    fun headerColoursReadableOnDeepBlack() {
+        for (pal in listOf(PaletteColors.dark, PaletteColors.light)) {
+            // Same deep-black header in both themes.
+            assertEquals(PaletteColors.dark.headerBg, pal.headerBg)
+            for (fg in listOf(
+                pal.headerText, pal.headerMuted, pal.headerGreen,
+                pal.headerAmber, pal.headerRed
+            )) {
+                assertTrue(
+                    "header contrast " + Logic.contrastRatio(fg, pal.headerBg),
+                    Logic.contrastRatio(fg, pal.headerBg) >= 4.5
+                )
+            }
+        }
+    }
+
+    @Test
+    fun v120TextsExistInBothLanguages() {
+        val ur = AllTexts.urdu
+        val en = AllTexts.english
+        val pairs = listOf(
+            ur.addAgent to en.addAgent,
+            ur.missionTitle to en.missionTitle,
+            ur.missionBody to en.missionBody,
+            ur.autoPick to en.autoPick,
+            ur.handoffTitle to en.handoffTitle,
+            ur.handoffBody to en.handoffBody,
+            ur.handoffTooLong to en.handoffTooLong,
+            ur.bulkModeSquad to en.bulkModeSquad,
+            ur.bulkModeOld to en.bulkModeOld,
+            ur.feedTitle to en.feedTitle,
+            ur.agentReady to en.agentReady,
+            ur.agentResting to en.agentResting
+        )
+        for ((urduText, englishText) in pairs) {
+            assertTrue(urduText.isNotBlank())
+            assertTrue(englishText.isNotBlank())
+            assertTrue(urduText != englishText)
+        }
+        assertTrue(en.appName.contains("Army Command Center"))
     }
 }

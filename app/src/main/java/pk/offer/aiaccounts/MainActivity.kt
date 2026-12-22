@@ -26,6 +26,7 @@ import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
+import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.Spinner
@@ -34,6 +35,8 @@ import android.widget.TextView
 import android.widget.Toast
 import java.io.File
 import pk.offer.aiaccounts.core.Account
+import pk.offer.aiaccounts.core.ActivityKind
+import pk.offer.aiaccounts.core.AgentRole
 import pk.offer.aiaccounts.core.AccountState
 import pk.offer.aiaccounts.core.AllTexts
 import pk.offer.aiaccounts.core.AppData
@@ -41,6 +44,7 @@ import pk.offer.aiaccounts.core.CommandItem
 import pk.offer.aiaccounts.core.CommandStatus
 import pk.offer.aiaccounts.core.Logic
 import pk.offer.aiaccounts.core.PaletteColors
+import pk.offer.aiaccounts.core.ProjectKind
 import pk.offer.aiaccounts.core.Services
 import pk.offer.aiaccounts.core.Store
 import pk.offer.aiaccounts.core.Texts
@@ -95,6 +99,10 @@ class MainActivity : Activity() {
     // Page limits: at most this many cards are built at once, with the
     // exact shown/total on the "show more" button. Tab, filter or
     // search changes go back to the first page.
+    /** Agent picked on the rail (v1.20); its card shows under the rail. */
+    private var selectedAgentId: String? = null
+    /** Activity feed project filter (v1.20); null = all projects. */
+    private var activityProject: ProjectKind? = null
     private var dashboardShown = Logic.PAGE_SIZE
     private var commandsShown = Logic.PAGE_SIZE
     private var activityShown = Logic.PAGE_SIZE
@@ -124,6 +132,9 @@ class MainActivity : Activity() {
             val cf = savedInstanceState.getInt("commandFilter", -1)
             commandFilter = if (cf < 0) null else CommandStatus.values().getOrNull(cf)
             commandSearch = savedInstanceState.getString("commandSearch", "") ?: ""
+            selectedAgentId = savedInstanceState.getString("selectedAgentId")
+            val ap = savedInstanceState.getInt("activityProject", -1)
+            activityProject = if (ap < 0) null else ProjectKind.values().getOrNull(ap)
         }
         root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         setContentView(root)
@@ -170,6 +181,8 @@ class MainActivity : Activity() {
         outState.putString("search", search)
         outState.putInt("commandFilter", commandFilter?.ordinal ?: -1)
         outState.putString("commandSearch", commandSearch)
+        outState.putString("selectedAgentId", selectedAgentId)
+        outState.putInt("activityProject", activityProject?.ordinal ?: -1)
     }
 
     // ---------- storage ----------
@@ -265,14 +278,24 @@ class MainActivity : Activity() {
     private fun showMoreButton(shown: Int, total: Int, onMore: () -> Unit): Button =
         button(t.showMore + " (" + shown + " / " + total + ")") { onMore() }
 
-    private fun act(urduLabel: String, englishLabel: String, accountName: String) {
+    private fun act(
+        urduLabel: String, englishLabel: String, accountName: String,
+        project: ProjectKind = ProjectKind.GENERAL,
+        kind: ActivityKind = ActivityKind.WORK
+    ) {
         Logic.addActivity(
             data,
             "$urduLabel: $accountName",
             "$englishLabel: $accountName",
-            System.currentTimeMillis()
+            System.currentTimeMillis(), project, kind
         )
     }
+
+    /** Activity line for one account, filed under its own project. */
+    private fun actFor(
+        account: Account, urduLabel: String, englishLabel: String,
+        kind: ActivityKind = ActivityKind.WORK
+    ) = act(urduLabel, englishLabel, account.name, account.project, kind)
 
     // ---------- undo delete + backup reminder (v1.8) ----------
 
@@ -351,9 +374,9 @@ class MainActivity : Activity() {
                     val alreadyBack = data.accountById(account.id) != null
                     val restored = Logic.restoreDeletedAccount(data, deletedAccount)
                     if (restored != null && !alreadyBack) {
-                        act(
-                            AllTexts.urdu.actRestored, AllTexts.english.actRestored,
-                            restored.name
+                        actFor(
+                            restored, AllTexts.urdu.actRestored,
+                            AllTexts.english.actRestored
                         )
                     }
                     if (save()) {
@@ -395,7 +418,8 @@ class MainActivity : Activity() {
                     } else if (Logic.restoreDeletedCommand(data, command)) {
                         act(
                             AllTexts.urdu.actRestored, AllTexts.english.actRestored,
-                            data.accountById(command.accountId)?.name ?: "—"
+                            data.accountById(command.accountId)?.name ?: "—",
+                            command.project
                         )
                         if (save()) {
                             clearUndoSlot(
@@ -479,6 +503,7 @@ class MainActivity : Activity() {
 
     private fun button(
         label: String, primary: Boolean = false, danger: Boolean = false,
+        onHeader: Boolean = false,
         onClick: () -> Unit
     ): Button = Button(this).apply {
         text = label
@@ -489,6 +514,11 @@ class MainActivity : Activity() {
         minimumWidth = 0
         setPadding(dp(10), dp(6), dp(10), dp(6))
         when {
+            onHeader -> {
+                // Deep-black header in both themes: dark chip, white text.
+                background = rounded(pal.headerChipBg, pal.headerMuted)
+                setTextColor(pal.headerText)
+            }
             primary -> {
                 background = rounded(pal.accent, pal.accent)
                 setTextColor(pal.onAccent)
@@ -616,13 +646,13 @@ class MainActivity : Activity() {
         root.removeAllViews()
         root.setBackgroundColor(pal.bg)
         root.layoutDirection = if (urdu) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
-        window.statusBarColor = pal.bg
+        // Status bar matches the deep-black header in both themes, so
+        // its icons stay light; only the navigation bar follows theme.
+        window.statusBarColor = pal.headerBg
         window.navigationBarColor = pal.bg
-        // Light theme needs dark status/nav icons, else they vanish.
         if (Build.VERSION.SDK_INT >= 30) {
             val appearance = if (dark) 0 else
-                android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
-                    android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+                android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
             window.insetsController?.setSystemBarsAppearance(
                 appearance,
                 android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
@@ -631,23 +661,25 @@ class MainActivity : Activity() {
         } else {
             @Suppress("DEPRECATION")
             window.decorView.systemUiVisibility = if (dark) 0 else
-                View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or
-                    View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+                View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
         }
 
+        // Army header: deep black in BOTH themes (v1.20), white text,
+        // so the command center looks the same day and night.
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(16), dp(14), dp(16), dp(8))
+            setBackgroundColor(pal.headerBg)
+            setPadding(dp(16), dp(14), dp(16), dp(12))
         }
         val titles = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        titles.addView(text(t.appName, 19f, pal.text, bold = true))
-        titles.addView(text(t.tagline, 13f, pal.muted))
+        titles.addView(text(t.appName, 19f, pal.headerText, bold = true))
+        titles.addView(text(t.tagline, 13f, pal.headerMuted))
         header.addView(
             titles,
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         )
-        header.addView(button(if (urdu) "EN" else "اردو") {
+        header.addView(button(if (urdu) "EN" else "اردو", onHeader = true) {
             urdu = !urdu; savePrefsOnly(); render()
         }.apply {
             minWidth = dp(48)
@@ -659,7 +691,7 @@ class MainActivity : Activity() {
         header.addView(spacer(6).apply {
             layoutParams = LinearLayout.LayoutParams(dp(6), 1)
         })
-        header.addView(button(if (dark) t.light else t.dark) {
+        header.addView(button(if (dark) t.light else t.dark, onHeader = true) {
             themeChoice = if (dark) "light" else "dark"; savePrefsOnly(); render()
         }.apply {
             minWidth = dp(48)
@@ -674,7 +706,7 @@ class MainActivity : Activity() {
         scrollView = scroll
         content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(6), dp(16), dp(16))
+            setPadding(dp(16), dp(14), dp(16), dp(16))
         }
         scroll.addView(content)
         root.addView(
@@ -762,10 +794,217 @@ class MainActivity : Activity() {
         return box
     }
 
+
+    // ---------- Muse Army rail (v1.20) ----------
+
+    private fun railStatusLabel(status: Logic.RailStatus): String = when (status) {
+        Logic.RailStatus.READY -> t.agentReady
+        Logic.RailStatus.CREDIT_LOW -> t.agentCreditLow
+        Logic.RailStatus.RESTING -> t.agentResting
+    }
+
+    private fun railStatusColor(status: Logic.RailStatus): Int = when (status) {
+        Logic.RailStatus.READY -> pal.headerGreen
+        Logic.RailStatus.CREDIT_LOW -> pal.headerAmber
+        Logic.RailStatus.RESTING -> pal.headerRed
+    }
+
+    private fun kindLabel(kind: ActivityKind): String = when (kind) {
+        ActivityKind.WORK -> t.kindWork
+        ActivityKind.MISSION -> t.kindMission
+        ActivityKind.HANDOFF -> t.kindHandoff
+        ActivityKind.DONE -> t.kindDone
+        ActivityKind.CREDIT -> t.kindCredit
+    }
+
+    private fun reasonText(reasons: List<Logic.SquadReason>): String =
+        reasons.joinToString(" · ") { reason ->
+            when (reason) {
+                Logic.SquadReason.READY -> t.reasonReady
+                Logic.SquadReason.CREDIT_OK -> t.reasonCreditOk
+                Logic.SquadReason.PROJECT_MATCH -> t.reasonProject
+                Logic.SquadReason.ROLE_FIT -> t.reasonRole
+                Logic.SquadReason.LIGHT_LOAD -> t.reasonLight
+            }
+        }
+
+    /** Accounts in dashboard order: ON first, open first, then name. */
+    private fun orderedAccounts(): List<Account> =
+        data.accounts
+            .map { it to Logic.naturalNameKey(it.name) }
+            .sortedWith(
+                compareByDescending<Pair<Account, String>> { it.first.isOn }
+                    .thenBy {
+                        when (it.first.state) {
+                            AccountState.OPEN -> 0
+                            AccountState.PERMISSION -> 1
+                            AccountState.CLOSED -> 2
+                        }
+                    }
+                    .thenBy { it.second }
+            )
+            .map { it.first }
+
+    private fun roleSpinner(selected: AgentRole): Spinner = spinnerOf(
+        AgentRole.values().map { Logic.roleLabel(it, urdu) }, selected.ordinal
+    )
+
+    private fun projectSpinner(selected: ProjectKind): Spinner = spinnerOf(
+        ProjectKind.values().map { Logic.projectLabel(it, urdu) },
+        selected.ordinal
+    )
+
+    /**
+     * Horizontal agent rail on a deep-black strip: Add Agent first,
+     * then every agent as a round initial with a green/yellow/red
+     * ring, name and role under it. Tap picks the agent; its card
+     * with Open / Give task / Edit shows right under the rail, and
+     * the normal account cards below stay exactly as they were.
+     */
+    private fun agentRail(now: Long): LinearLayout {
+        val strip = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = rounded(pal.headerBg, pal.headerBg, 16)
+            setPadding(dp(10), dp(12), dp(10), dp(10))
+            val lp = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+            lp.bottomMargin = dp(12)
+            layoutParams = lp
+        }
+        val rowBox = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.TOP
+        }
+        fun tile(
+            initial: String, name: String, sub: String, ring: Int,
+            selected: Boolean, description: String, onTap: () -> Unit
+        ): LinearLayout {
+            val tile = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER_HORIZONTAL
+                setPadding(dp(4), dp(6), dp(4), dp(6))
+                if (selected) {
+                    background = rounded(pal.headerChipBg, ring, 14)
+                }
+                isClickable = true
+                isFocusable = true
+                contentDescription = description
+                setOnClickListener { onTap() }
+                layoutParams = LinearLayout.LayoutParams(dp(76), dp(104))
+            }
+            val circle = TextView(this).apply {
+                text = initial
+                textSize = 20f
+                setTextColor(pal.headerText)
+                setTypeface(typeface, Typeface.BOLD)
+                gravity = Gravity.CENTER
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(pal.headerChipBg)
+                    setStroke(dp(3), ring)
+                }
+                layoutParams = LinearLayout.LayoutParams(dp(54), dp(54))
+            }
+            tile.addView(circle)
+            tile.addView(spacer(4))
+            tile.addView(text(name, 12f, pal.headerText, bold = true,
+                gravity = Gravity.CENTER).apply {
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            })
+            tile.addView(text(sub, 11f, ring, gravity = Gravity.CENTER).apply {
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            })
+            return tile
+        }
+        rowBox.addView(tile(
+            "+", t.addAgent, Logic.roleLabel(AgentRole.COMMANDER, urdu),
+            pal.headerGreen, false, t.addAgent
+        ) { showAccountDialog(null, null) })
+        val railAgents = orderedAccounts()
+        for (account in railAgents.take(120)) {
+            val status = Logic.railStatus(account, now)
+            rowBox.addView(tile(
+                Logic.initialFor(account.name), account.name,
+                Logic.roleLabel(account.role, urdu),
+                railStatusColor(status),
+                selectedAgentId == account.id,
+                account.name + " · " +
+                    Logic.roleLabel(account.role, urdu) + " · " +
+                    railStatusLabel(status)
+            ) {
+                selectedAgentId =
+                    if (selectedAgentId == account.id) null else account.id
+                render()
+            })
+        }
+        if (railAgents.size > 120) {
+            // Rail stays fast with very many accounts; the rest are
+            // still in the account list below, nothing is hidden there.
+            rowBox.addView(tile(
+                "+", t.moreAccounts + " " + (railAgents.size - 120),
+                t.totalAccounts + ": " + railAgents.size,
+                pal.headerMuted, false,
+                t.moreAccounts + " " + (railAgents.size - 120)
+            ) { toast(t.moreAccounts + " " + (railAgents.size - 120)) })
+        }
+        val scroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(rowBox)
+        }
+        strip.addView(scroll)
+        return strip
+    }
+
+    /** Picked agent from the rail: status, role, project, quick actions. */
+    private fun selectedAgentCard(now: Long): LinearLayout? {
+        val account = selectedAgentId?.let { data.accountById(it) }
+        if (account == null) {
+            selectedAgentId = null
+            return null
+        }
+        val status = Logic.railStatus(account, now)
+        val card = card()
+        card.addView(text(account.name, 17f, pal.text, bold = true))
+        card.addView(spacer(4))
+        card.addView(text(
+            Logic.roleLabel(account.role, urdu) + "  ·  " +
+                Logic.projectLabel(account.project, urdu) + "  ·  " +
+                railStatusLabel(status) +
+                if (account.service.isNotBlank()) {
+                    "  ·  " + account.service
+                } else "",
+            13.5f, pal.muted
+        ))
+        card.addView(spacer(10))
+        card.addView(row(
+            button(t.openService, primary = true) { openAccount(account) },
+            button(t.command) { showCommandDialog(account) },
+            button(t.edit) { showAccountDialog(account, null) }
+        ))
+        return card
+    }
+
     private fun renderDashboard() {
         val now = System.currentTimeMillis()
         val stats = Logic.stats(data, now)
 
+        content.addView(agentRail(now))
+        selectedAgentCard(now)?.let { content.addView(it) }
+        content.addView(row(
+            button(t.missionTitle, primary = true) {
+                if (data.accounts.isEmpty()) toast(t.noAccountsTitle)
+                else showMissionDialog()
+            },
+            button(t.handoffTitle) {
+                if (data.accounts.isEmpty()) toast(t.noAccountsTitle)
+                else showHandoffDialog()
+            }
+        ))
+        content.addView(spacer(12))
         for (banner in undoBanners()) content.addView(banner)
         backupReminderCard()?.let { content.addView(it) }
 
@@ -876,9 +1115,9 @@ class MainActivity : Activity() {
                         // tap is easy to undo. Activity keeps the record.
                         account.creditLow = false
                         account.creditResetAt = 0L
-                        act(
-                            AllTexts.urdu.actCreditLow,
-                            AllTexts.english.actCreditLow, account.name
+                        actFor(
+                            account, AllTexts.urdu.actCreditLow,
+                            AllTexts.english.actCreditLow, ActivityKind.CREDIT
                         )
                         val saved = save(); render()
                         if (saved) toast(t.creditOkDone)
@@ -1128,9 +1367,14 @@ class MainActivity : Activity() {
             content.addView(text(t.noActivity, 14f, pal.muted))
         } else {
             val recent = card()
-            for (item in data.activity.take(5)) {
+            for (item in Logic.activityFeed(data, null).take(5)) {
                 recent.addView(text(if (urdu) item.urdu else item.english, 14f, pal.text))
-                recent.addView(text(formatTime(item.at), 12f, pal.muted))
+                recent.addView(text(
+                    kindLabel(item.kind) + "  ·  " +
+                        Logic.projectLabel(item.project, urdu) + "  ·  " +
+                        formatTime(item.at),
+                    12f, pal.muted
+                ))
                 recent.addView(spacer(6))
             }
             content.addView(recent)
@@ -1183,10 +1427,10 @@ class MainActivity : Activity() {
         }
         toggle.setOnCheckedChangeListener { _, checked ->
             account.isOn = checked
-            act(
+            actFor(
+                account,
                 AllTexts.urdu.actOnOff + " (" + (if (checked) AllTexts.urdu.on else AllTexts.urdu.off) + ")",
-                AllTexts.english.actOnOff + " (" + (if (checked) AllTexts.english.on else AllTexts.english.off) + ")",
-                account.name
+                AllTexts.english.actOnOff + " (" + (if (checked) AllTexts.english.on else AllTexts.english.off) + ")"
             )
             save(); render()
         }
@@ -1204,6 +1448,18 @@ class MainActivity : Activity() {
             chipRow.addView(chip(t.creditLowBadge, pal.red))
         }
         card.addView(chipRow)
+        card.addView(spacer(6))
+        val armyRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+        armyRow.addView(chip(Logic.roleLabel(account.role, urdu), pal.text))
+        armyRow.addView(spacer(6).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(6), 1)
+        })
+        armyRow.addView(
+            chip(Logic.projectLabel(account.project, urdu), pal.muted)
+        )
+        card.addView(armyRow)
         card.addView(spacer(6))
 
         val last = counts?.lastAt
@@ -1268,7 +1524,7 @@ class MainActivity : Activity() {
                 if (creditLowNow) {
                     account.creditLow = false
                     account.creditResetAt = 0L
-                    act(AllTexts.urdu.actCreditLow, AllTexts.english.actCreditLow, account.name)
+                    actFor(account, AllTexts.urdu.actCreditLow, AllTexts.english.actCreditLow, ActivityKind.CREDIT)
                     val saved = save(); render()
                     if (saved) toast(t.creditOkDone)
                 } else {
@@ -1313,7 +1569,7 @@ class MainActivity : Activity() {
         return try {
             startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
             account.lastOpenedAt = System.currentTimeMillis()
-            act(AllTexts.urdu.actOpened, AllTexts.english.actOpened, account.name)
+            actFor(account, AllTexts.urdu.actOpened, AllTexts.english.actOpened)
             save()
             if (showToast) toast(t.openedNote)
             true
@@ -1345,7 +1601,7 @@ class MainActivity : Activity() {
             .setItems(labels) { _, which ->
                 account.creditLow = true
                 account.creditResetAt = resetTimes[which]
-                act(AllTexts.urdu.actCreditLow, AllTexts.english.actCreditLow, account.name)
+                actFor(account, AllTexts.urdu.actCreditLow, AllTexts.english.actCreditLow, ActivityKind.CREDIT)
                 save(); render()
             }
             .setNegativeButton(t.cancel, null)
@@ -1363,7 +1619,8 @@ class MainActivity : Activity() {
                     account.stateSince = System.currentTimeMillis()
                 }
                 account.state = states[which]
-                act(
+                actFor(
+                    account,
                     AllTexts.urdu.actStateChanged + " (" +
                         (when (account.state) {
                             AccountState.OPEN -> AllTexts.urdu.stateOpen
@@ -1375,8 +1632,7 @@ class MainActivity : Activity() {
                             AccountState.OPEN -> AllTexts.english.stateOpen
                             AccountState.CLOSED -> AllTexts.english.stateClosed
                             AccountState.PERMISSION -> AllTexts.english.statePermission
-                        }) + ")",
-                    account.name
+                        }) + ")"
                 )
                 save(); render()
             }
@@ -1404,9 +1660,9 @@ class MainActivity : Activity() {
                     toast(t.saveFailed)
                 } else {
                     Logic.removeAccount(data, account.id)
-                    act(
-                        AllTexts.urdu.actAccountDeleted,
-                        AllTexts.english.actAccountDeleted, account.name
+                    actFor(
+                        account, AllTexts.urdu.actAccountDeleted,
+                        AllTexts.english.actAccountDeleted
                     )
                     val saved = save(); render()
                     if (saved) toast(t.accountDeleted)
@@ -1630,6 +1886,16 @@ class MainActivity : Activity() {
             states.indexOf(existing?.state ?: AccountState.CLOSED)
         )
         form.addView(stateSpinner)
+        form.addView(spacer(10))
+        // Army role and project (v1.20). Old accounts open with the
+        // safe defaults (ISP role, General project) until changed.
+        form.addView(text(t.agentRole, 14f, pal.text, bold = true))
+        val rolePick = roleSpinner(existing?.role ?: AgentRole.ISP)
+        form.addView(rolePick)
+        form.addView(spacer(10))
+        form.addView(text(t.project, 14f, pal.text, bold = true))
+        val projectPick = projectSpinner(existing?.project ?: ProjectKind.GENERAL)
+        form.addView(projectPick)
 
         val scroll = ScrollView(this).apply { addView(form) }
         val dialog = dialogBuilder()
@@ -1712,6 +1978,9 @@ class MainActivity : Activity() {
                 if (newRecordBlockedBySize()) return@setOnClickListener
             }
             val state = states[stateSpinner.selectedItemPosition]
+            val chosenRole = AgentRole.values()[rolePick.selectedItemPosition]
+            val chosenProject =
+                ProjectKind.values()[projectPick.selectedItemPosition]
             val nowSave = System.currentTimeMillis()
             // -1 = keep current future time, 0 = no time, else epoch millis.
             val resetChoice = creditResetSpinner.selectedItemPosition -
@@ -1733,10 +2002,14 @@ class MainActivity : Activity() {
                     creditLow = creditLowCheck.isChecked,
                     createdAt = nowSave,
                     creditResetAt = chosenResetAt,
-                    stateSince = nowSave
+                    stateSince = nowSave,
+                    role = chosenRole, project = chosenProject
                 )
                 data.accounts.add(account)
-                act(AllTexts.urdu.actAccountAdded, AllTexts.english.actAccountAdded, name)
+                act(
+                    AllTexts.urdu.actAccountAdded,
+                    AllTexts.english.actAccountAdded, name, chosenProject
+                )
             } else {
                 if (existing.state != state) existing.stateSince = nowSave
                 existing.name = name
@@ -1747,7 +2020,12 @@ class MainActivity : Activity() {
                 existing.creditNote = creditNote
                 existing.creditLow = creditLowCheck.isChecked
                 existing.creditResetAt = chosenResetAt
-                act(AllTexts.urdu.actAccountEdited, AllTexts.english.actAccountEdited, name)
+                existing.role = chosenRole
+                existing.project = chosenProject
+                act(
+                    AllTexts.urdu.actAccountEdited,
+                    AllTexts.english.actAccountEdited, name, chosenProject
+                )
             }
             val saved = save()
             dialog.dismiss()
@@ -1763,8 +2041,21 @@ class MainActivity : Activity() {
         // (phone-only preference, never part of the backup), so adding
         // the next Muse batch is two taps. Reopening after a cancelled
         // preview passes explicit values and is never overridden.
-        val startService = if (prefillService >= 0) prefillService
-            else prefs().getInt("bulk_last_service", 0)
+        // Remembered by service NAME, not position: Muse joined the
+        // preset list at the front in v1.20, so an old remembered
+        // position would point at the wrong service. An old position
+        // is shifted by one exactly once through this read.
+        val rememberedName = prefs().getString("bulk_last_service_name", null)
+        val startService = when {
+            prefillService >= 0 -> prefillService
+            rememberedName != null -> Services.presets.indexOfFirst {
+                it.name.equals(rememberedName, ignoreCase = true)
+            }.let { if (it >= 0) it else Services.presets.size }
+            prefs().contains("bulk_last_service") ->
+                (prefs().getInt("bulk_last_service", 0) + 1)
+                    .coerceIn(0, Services.presets.size)
+            else -> 0
+        }
         val startCount = if (prefillCount.isNotEmpty()) prefillCount
             else prefs().getInt("bulk_last_count", 0)
                 .takeIf { it in 1..Logic.MAX_BULK_ACCOUNTS }
@@ -1820,6 +2111,14 @@ class MainActivity : Activity() {
         val (countBox, countField) = formField(t.bulkCount, t.bulkCountHint, startCount)
         countField.inputType = InputType.TYPE_CLASS_NUMBER
         form.addView(countBox)
+        form.addView(text(t.agentRole, 14f, pal.text, bold = true))
+        val bulkRolePick = roleSpinner(AgentRole.ISP)
+        form.addView(bulkRolePick)
+        form.addView(spacer(10))
+        form.addView(text(t.project, 14f, pal.text, bold = true))
+        val bulkProjectPick = projectSpinner(ProjectKind.GENERAL)
+        form.addView(bulkProjectPick)
+        form.addView(spacer(10))
         // Quick counts (5 / 10 / 17): one tap fills the count field,
         // which stays editable for any other number 1..50.
         form.addView(text(t.bulkQuickCount, 14f, pal.text, bold = true))
@@ -1899,12 +2198,17 @@ class MainActivity : Activity() {
                 .setCancelable(false)
                 .setMessage(service + " × " + names.size + "\n" + preview)
                 .setPositiveButton(t.save) { _, _ ->
-                    // Remember this service and count for the next batch.
+                    // Remember this service (by name) and count.
                     prefs().edit()
-                        .putInt("bulk_last_service", chosen)
+                        .putString("bulk_last_service_name", service)
+                        .remove("bulk_last_service")
                         .putInt("bulk_last_count", count)
                         .apply()
-                    createBulkAccounts(service, url, names)
+                    createBulkAccounts(
+                        service, url, names,
+                        AgentRole.values()[bulkRolePick.selectedItemPosition],
+                        ProjectKind.values()[bulkProjectPick.selectedItemPosition]
+                    )
                 }
                 .setNegativeButton(t.cancel) { _, _ ->
                     // Cancel keeps everything typed: reopen the form as it was.
@@ -1918,7 +2222,11 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun createBulkAccounts(service: String, url: String, names: List<String>) {
+    private fun createBulkAccounts(
+        service: String, url: String, names: List<String>,
+        role: AgentRole = AgentRole.ISP,
+        project: ProjectKind = ProjectKind.GENERAL
+    ) {
         // Idempotent: a double tap on save creates each account once.
         val toCreate = Logic.bulkNamesToCreate(
             names, data.accounts.map { it.name }
@@ -1933,21 +2241,433 @@ class MainActivity : Activity() {
                     // state stays honest until he marks it Open himself.
                     isOn = true, state = AccountState.CLOSED,
                     creditNote = "", creditLow = false, createdAt = now,
-                    stateSince = now
+                    stateSince = now, role = role, project = project
                 )
             )
         }
         act(
             AllTexts.urdu.actBulkAdded, AllTexts.english.actBulkAdded,
-            service + " × " + toCreate.size
+            service + " × " + toCreate.size, project
         )
         val saved = save()
         render()
         if (saved) toast(t.bulkDone + " " + toCreate.size)
     }
 
-    /** Share many tasks out at once, one per line, to the best free accounts. */
-    private fun showBulkTasksDialog(prefillLines: String = "", prefillService: Int = 0) {
+
+    // ---------- Mission Control + Handoff (v1.20) ----------
+
+    private fun armyForm(): LinearLayout = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        setPadding(dp(18), dp(14), dp(18), dp(6))
+        setBackgroundColor(pal.bg)
+        layoutDirection =
+            if (urdu) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
+    }
+
+    /** Account picker label: name, role, and honest state. */
+    private fun agentLabel(account: Account, now: Long): String =
+        account.name + " · " + Logic.roleLabel(account.role, urdu) +
+            " · " + railStatusLabel(Logic.railStatus(account, now))
+
+    /**
+     * Mission Control: one big task, a project, and either the
+     * Auto-Pick squad (ready agents, role variety, reason shown) or
+     * agents ticked by hand. Creating the mission writes one command
+     * per agent with that agent's role prompt, then offers copy and
+     * copy-and-open per agent. The draft text and project survive
+     * closing the dialog or the app; Clear removes the draft.
+     */
+    private fun showMissionDialog() {
+        val form = armyForm()
+        form.addView(text(t.missionBody, 14f, pal.muted))
+        form.addView(spacer(10))
+        val draft = prefs().getString("mission_draft", "") ?: ""
+        val (missionBox, missionField) =
+            formField(t.missionText, t.missionHint, draft, multi = true)
+        missionField.minLines = 5
+        form.addView(missionBox)
+        form.addView(text(t.project, 14f, pal.text, bold = true))
+        val startProject = Logic.projectFromName(
+            prefs().getString("mission_draft_project", null)
+        )
+        val projectPick = projectSpinner(startProject)
+        form.addView(projectPick)
+        form.addView(spacer(10))
+
+        var autoMode = true
+        val ordered = orderedAccounts()
+        val ticked = mutableSetOf<String>()
+        val modeRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+        form.addView(modeRow)
+        form.addView(spacer(8))
+        val squadBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        form.addView(squadBox)
+
+        fun currentSquad(): List<Logic.SquadPick> {
+            val project = ProjectKind.values()[projectPick.selectedItemPosition]
+            return if (autoMode) {
+                Logic.autoPickSquad(data, project, System.currentTimeMillis())
+            } else {
+                ordered.filter { it.id in ticked }
+                    .map { Logic.SquadPick(it, emptyList()) }
+            }
+        }
+
+        fun refreshSquad() {
+            modeRow.removeAllViews()
+            val autoButton = button(t.autoPick, primary = autoMode) {
+                autoMode = true; refreshSquad()
+            }
+            val pickButton = button(t.pickAgents, primary = !autoMode) {
+                autoMode = false; refreshSquad()
+            }
+            modeRow.addView(
+                autoButton,
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                    .apply { marginEnd = dp(6) }
+            )
+            modeRow.addView(
+                pickButton,
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            )
+            squadBox.removeAllViews()
+            val now = System.currentTimeMillis()
+            if (!autoMode) {
+                squadBox.addView(text(t.manualPickHint, 13f, pal.muted))
+                squadBox.addView(spacer(6))
+                for (account in ordered) {
+                    val check = CheckBox(this).apply {
+                        text = agentLabel(account, now)
+                        textSize = 14f
+                        setTextColor(pal.text)
+                        minHeight = dp(48)
+                        buttonTintList = ColorStateList.valueOf(pal.accent)
+                        isChecked = account.id in ticked
+                    }
+                    check.setOnCheckedChangeListener { _, checked ->
+                        if (checked) ticked.add(account.id)
+                        else ticked.remove(account.id)
+                        refreshSquadListOnly(squadBox, currentSquad(), now)
+                    }
+                    squadBox.addView(check)
+                }
+            }
+            refreshSquadListOnly(squadBox, currentSquad(), now)
+        }
+        refreshSquad()
+
+        var firstProjectCallback = true
+        projectPick.onItemSelectedListener =
+            object : android.widget.AdapterView.OnItemSelectedListener {
+                override fun onItemSelected(
+                    parent: android.widget.AdapterView<*>?, view: View?,
+                    pos: Int, id: Long
+                ) {
+                    prefs().edit().putString(
+                        "mission_draft_project",
+                        ProjectKind.values()[pos].name
+                    ).apply()
+                    if (firstProjectCallback) {
+                        firstProjectCallback = false
+                        return
+                    }
+                    refreshSquad()
+                }
+
+                override fun onNothingSelected(
+                    parent: android.widget.AdapterView<*>?
+                ) {}
+            }
+        missionField.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun afterTextChanged(s: Editable?) {
+                // Draft survives closing the dialog or the app.
+                prefs().edit()
+                    .putString("mission_draft", s?.toString() ?: "")
+                    .apply()
+            }
+        })
+        form.addView(spacer(8))
+        form.addView(button(t.clearDraft) {
+            missionField.setText("")
+            prefs().edit().remove("mission_draft").apply()
+        })
+
+        val dialog = dialogBuilder()
+            .setTitle(t.missionTitle)
+            .setView(ScrollView(this).apply { addView(form) })
+            .setPositiveButton(t.missionCreate, null)
+            .setNegativeButton(t.cancel, null)
+            .create()
+        dialog.show()
+        var previewShown = false
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            if (previewShown) return@setOnClickListener
+            val mission = missionField.text.toString().trim()
+            if (mission.isEmpty()) {
+                toast(t.missionRequired)
+                return@setOnClickListener
+            }
+            if (mission.length > Logic.MAX_MISSION_CHARS) {
+                toast(
+                    t.missionTooLong + " " + Logic.MAX_MISSION_CHARS +
+                        "  ·  " + mission.length
+                )
+                return@setOnClickListener
+            }
+            val squad = currentSquad()
+            if (squad.isEmpty()) {
+                toast(if (autoMode) t.missionNoSquad else t.pickAgents)
+                return@setOnClickListener
+            }
+            if (squad.size > Logic.remainingCommands(data.commands.size)) {
+                toast(
+                    t.commandLimitReached + " " + Logic.MAX_COMMANDS +
+                        "\n" + t.commands + ": " + data.commands.size
+                )
+                return@setOnClickListener
+            }
+            if (newRecordBlockedBySize()) return@setOnClickListener
+            val project = ProjectKind.values()[projectPick.selectedItemPosition]
+            val preview = squad.joinToString("\n") { pick ->
+                "• " + pick.account.name + " (" +
+                    Logic.roleLabel(pick.account.role, urdu) + ")" +
+                    if (pick.reasons.isEmpty()) {
+                        " — " + railStatusLabel(
+                            Logic.railStatus(
+                                pick.account, System.currentTimeMillis()
+                            )
+                        )
+                    } else {
+                        " — " + reasonText(pick.reasons)
+                    }
+            }
+            previewShown = true
+            var submitted = false
+            dialogBuilder()
+                .setTitle(t.missionTitle)
+                .setCancelable(false)
+                .setMessage(
+                    t.squadTitle + " · " +
+                        Logic.projectLabel(project, urdu) + "\n" + preview +
+                        "\n\n" + mission
+                )
+                .setPositiveButton(t.missionCreate) { _, _ ->
+                    // Double-tap guard: the mission is created once.
+                    if (submitted) return@setPositiveButton
+                    submitted = true
+                    val now = System.currentTimeMillis()
+                    val prompts = squad.map { pick ->
+                        val prompt = Logic.missionPrompt(
+                            pick.account, mission, project, urdu
+                        )
+                        data.commands.add(
+                            CommandItem(
+                                id = Logic.newId(),
+                                accountId = pick.account.id,
+                                text = prompt,
+                                status = CommandStatus.PENDING,
+                                createdAt = now, updatedAt = now,
+                                project = project
+                            )
+                        )
+                        pick.account to prompt
+                    }
+                    act(
+                        AllTexts.urdu.actMission, AllTexts.english.actMission,
+                        Logic.projectLabel(project, false) + " × " + squad.size,
+                        project, ActivityKind.MISSION
+                    )
+                    prefs().edit().remove("mission_draft").apply()
+                    val saved = save()
+                    dialog.dismiss()
+                    render()
+                    if (saved) toast(t.missionDone + " " + squad.size)
+                    showPromptActions(t.missionTitle, prompts)
+                }
+                .setNegativeButton(t.cancel) { _, _ ->
+                    // Draft and picks stay exactly as written.
+                    previewShown = false
+                }
+                .show()
+        }
+    }
+
+    /** Squad list under the mode buttons, rebuilt without the ticks. */
+    private fun refreshSquadListOnly(
+        squadBox: LinearLayout, squad: List<Logic.SquadPick>, now: Long
+    ) {
+        // Remove only the previous list views (tagged), keep any
+        // manual tick boxes above them.
+        val stale = mutableListOf<View>()
+        for (i in 0 until squadBox.childCount) {
+            val child = squadBox.getChildAt(i)
+            if (child.tag == "squad-list") stale.add(child)
+        }
+        for (child in stale) squadBox.removeView(child)
+        val list = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            tag = "squad-list"
+        }
+        list.addView(spacer(8))
+        list.addView(text(t.squadTitle, 14f, pal.text, bold = true))
+        if (squad.isEmpty()) {
+            list.addView(text(t.missionNoSquad, 13.5f, pal.amber))
+        } else {
+            for (pick in squad) {
+                list.addView(text(
+                    "• " + pick.account.name + " (" +
+                        Logic.roleLabel(pick.account.role, urdu) + ")" +
+                        if (pick.reasons.isEmpty()) {
+                            " — " + railStatusLabel(
+                                Logic.railStatus(pick.account, now)
+                            )
+                        } else {
+                            " — " + reasonText(pick.reasons)
+                        },
+                    13.5f, pal.text
+                ))
+            }
+        }
+        squadBox.addView(list)
+    }
+
+    /**
+     * After a mission or handoff: one row per agent with Copy prompt
+     * and Copy-and-open. Copying always happens first; opening hands
+     * the link to the browser/app and babar logs in himself.
+     */
+    private fun showPromptActions(
+        title: String, prompts: List<Pair<Account, String>>
+    ) {
+        if (prompts.isEmpty()) return
+        val form = armyForm()
+        for ((account, prompt) in prompts) {
+            form.addView(text(
+                account.name + " · " + Logic.roleLabel(account.role, urdu),
+                15f, pal.text, bold = true
+            ))
+            form.addView(spacer(6))
+            form.addView(row(
+                button(t.copyPrompt) {
+                    copyText(prompt, showToast = false)
+                    toast(t.promptCopied)
+                },
+                button(t.copyPromptOpen, primary = true) {
+                    copyAndOpen(account, prompt)
+                }
+            ))
+            form.addView(spacer(12))
+        }
+        dialogBuilder()
+            .setTitle(title)
+            .setView(ScrollView(this).apply { addView(form) })
+            .setPositiveButton(t.close, null)
+            .show()
+    }
+
+    /**
+     * Handoff: paste one agent's reply, pick sender and receiver and
+     * the project. The clean prompt is copied at once and the
+     * receiving agent can be opened with one tap. The pasted reply
+     * itself is never stored, drafted or put in the activity feed;
+     * only the two names and the project are recorded.
+     */
+    private fun showHandoffDialog() {
+        val ordered = orderedAccounts()
+        if (ordered.isEmpty()) {
+            toast(t.noAccountsTitle)
+            return
+        }
+        val now = System.currentTimeMillis()
+        val form = armyForm()
+        form.addView(text(t.handoffBody, 14f, pal.muted))
+        form.addView(spacer(10))
+        form.addView(text(t.handoffFrom, 14f, pal.text, bold = true))
+        val fromPick = spinnerOf(
+            ordered.map { agentLabel(it, now) }, 0, wrap = true
+        )
+        form.addView(fromPick)
+        form.addView(spacer(10))
+        form.addView(text(t.handoffTo, 14f, pal.text, bold = true))
+        val toPick = spinnerOf(
+            ordered.map { agentLabel(it, now) },
+            if (ordered.size > 1) 1 else 0, wrap = true
+        )
+        form.addView(toPick)
+        form.addView(spacer(10))
+        form.addView(text(t.project, 14f, pal.text, bold = true))
+        val projectPick = projectSpinner(ProjectKind.GENERAL)
+        form.addView(projectPick)
+        form.addView(spacer(10))
+        val (replyBox, replyField) =
+            formField(t.handoffReply, t.handoffReplyHint, "", multi = true)
+        replyField.minLines = 6
+        form.addView(replyBox)
+
+        val dialog = dialogBuilder()
+            .setTitle(t.handoffTitle)
+            .setView(ScrollView(this).apply { addView(form) })
+            .setPositiveButton(t.handoffMake, null)
+            .setNegativeButton(t.cancel, null)
+            .create()
+        dialog.show()
+        var submitted = false
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            if (submitted) return@setOnClickListener
+            val reply = replyField.text.toString()
+            if (reply.isBlank()) {
+                toast(t.handoffRequired)
+                return@setOnClickListener
+            }
+            if (reply.length > Logic.MAX_HANDOFF_CHARS) {
+                // Exact refusal, text kept on screen, never cut.
+                toast(
+                    t.handoffTooLong + " " + Logic.MAX_HANDOFF_CHARS +
+                        "  ·  " + reply.length
+                )
+                return@setOnClickListener
+            }
+            val from = ordered[fromPick.selectedItemPosition]
+            val to = ordered[toPick.selectedItemPosition]
+            if (from.id == to.id) {
+                toast(t.handoffSameAgent)
+                return@setOnClickListener
+            }
+            val project = ProjectKind.values()[projectPick.selectedItemPosition]
+            val prompt = Logic.handoffPrompt(from, to, project, reply, urdu)
+            submitted = true
+            copyText(prompt, showToast = false)
+            act(
+                AllTexts.urdu.actHandoff, AllTexts.english.actHandoff,
+                from.name + " → " + to.name, project, ActivityKind.HANDOFF
+            )
+            val saved = save()
+            dialog.dismiss()
+            render()
+            if (saved) toast(t.handoffDone)
+            showPromptActions(t.handoffTitle, listOf(to to prompt))
+        }
+    }
+
+
+    /**
+     * Share many tasks out at once, one per line. Three ways, none
+     * deleted: Auto-Pick squad or hand-picked agents share the lines
+     * by role (each line becomes that agent's role prompt), and the
+     * old way shares them among all ready accounts exactly as before.
+     */
+    private fun showBulkTasksDialog(
+        prefillLines: String = "", prefillService: Int = 0,
+        prefillMode: Int = 0, prefillProject: ProjectKind = ProjectKind.GENERAL,
+        prefillPicked: Set<String> = emptySet()
+    ) {
         val form = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(18), dp(14), dp(18), dp(6))
@@ -1964,6 +2684,71 @@ class MainActivity : Activity() {
         val serviceSpinner = spinnerOf(listOf(t.allServices) + services,
             prefillService.coerceIn(0, services.size))
         form.addView(serviceSpinner)
+        form.addView(spacer(10))
+        form.addView(text(t.bulkModeTitle, 14f, pal.text, bold = true))
+        val modePick = spinnerOf(
+            listOf(t.bulkModeSquad, t.bulkModePick, t.bulkModeOld),
+            prefillMode.coerceIn(0, 2), wrap = true
+        )
+        form.addView(modePick)
+        form.addView(spacer(6))
+        form.addView(text(t.bulkSquadHint, 13f, pal.muted))
+        form.addView(spacer(10))
+        form.addView(text(t.project, 14f, pal.text, bold = true))
+        val bulkProjectPick = projectSpinner(prefillProject)
+        form.addView(bulkProjectPick)
+        form.addView(spacer(10))
+        // Hand-picked squad ticks, shown only in pick mode.
+        val picked = prefillPicked.toMutableSet()
+        val pickBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = if (prefillMode == 1) View.VISIBLE else View.GONE
+        }
+        // Tick boxes are built only when pick mode is first shown,
+        // so opening this dialog stays fast with many accounts.
+        var pickBoxBuilt = false
+        fun buildPickBox() {
+            if (pickBoxBuilt) return
+            pickBoxBuilt = true
+            val pickNow = System.currentTimeMillis()
+            for (account in orderedAccounts()) {
+                val check = CheckBox(this).apply {
+                    text = agentLabel(account, pickNow)
+                    textSize = 14f
+                    setTextColor(pal.text)
+                    minHeight = dp(48)
+                    buttonTintList = ColorStateList.valueOf(pal.accent)
+                    isChecked = account.id in picked
+                }
+                check.setOnCheckedChangeListener { _, checked ->
+                    if (checked) picked.add(account.id)
+                    else picked.remove(account.id)
+                }
+                pickBox.addView(check)
+            }
+        }
+        if (prefillMode == 1) buildPickBox()
+        form.addView(pickBox)
+        var firstModeCallback = true
+        modePick.onItemSelectedListener =
+            object : android.widget.AdapterView.OnItemSelectedListener {
+                override fun onItemSelected(
+                    parent: android.widget.AdapterView<*>?, view: View?,
+                    pos: Int, id: Long
+                ) {
+                    if (firstModeCallback) {
+                        firstModeCallback = false
+                        return
+                    }
+                    if (pos == 1) buildPickBox()
+                    pickBox.visibility =
+                        if (pos == 1) View.VISIBLE else View.GONE
+                }
+
+                override fun onNothingSelected(
+                    parent: android.widget.AdapterView<*>?
+                ) {}
+            }
         form.addView(spacer(10))
         val (linesBox, linesField) = formField(t.taskLines, t.taskLinesHint, prefillLines, multi = true)
         linesField.minLines = 5
@@ -1994,6 +2779,13 @@ class MainActivity : Activity() {
             }
             val chosen = serviceSpinner.selectedItemPosition
             val service = if (chosen == 0) null else services[chosen - 1]
+            val mode = modePick.selectedItemPosition
+            val bulkProject =
+                ProjectKind.values()[bulkProjectPick.selectedItemPosition]
+            if (mode == 1 && picked.isEmpty()) {
+                toast(t.pickAgents)
+                return@setOnClickListener
+            }
             // Only as many new commands as the limit (and data size)
             // allows are planned; the rest come back through the same
             // kept-lines path as unassigned and over-cap tasks, counted
@@ -2003,11 +2795,28 @@ class MainActivity : Activity() {
                 else Logic.remainingCommands(data.commands.size)
             val plannedTasks = tasks.take(capacity)
             val overCapacity = tasks.drop(capacity)
-            val plan = Logic.distributeTasks(
-                data, plannedTasks, service, System.currentTimeMillis()
-            )
+            val planNow = System.currentTimeMillis()
+            val plan = when (mode) {
+                0 -> Logic.distributeToSquad(
+                    data, plannedTasks,
+                    Logic.autoPickSquad(data, bulkProject, planNow)
+                        .map { it.account },
+                    planNow
+                )
+                1 -> Logic.distributeToSquad(
+                    data, plannedTasks,
+                    orderedAccounts().filter { it.id in picked },
+                    planNow
+                )
+                else -> Logic.distributeTasks(
+                    data, plannedTasks, service, planNow
+                )
+            }
             val preview = plan.joinToString("\n") { (task, account) ->
-                "• " + task + "  —  " + (account?.name ?: t.bulkTasksNoAccount)
+                "• " + task + "  —  " + (account?.name ?: t.bulkTasksNoAccount) +
+                    if (account != null && mode != 2) {
+                        " (" + Logic.roleLabel(account.role, urdu) + ")"
+                    } else ""
             }
             val assigned = plan.count { it.second != null }
             val notes = StringBuilder()
@@ -2045,16 +2854,30 @@ class MainActivity : Activity() {
                         data.commands.add(
                             CommandItem(
                                 id = Logic.newId(), accountId = account.id,
-                                text = task, status = CommandStatus.PENDING,
-                                createdAt = now, updatedAt = now
+                                // Squad modes: the line becomes that
+                                // agent's role prompt. Old way: the
+                                // plain line, exactly as before.
+                                text = if (mode == 2) task else
+                                    Logic.missionPrompt(
+                                        account, task, bulkProject, urdu
+                                    ),
+                                status = CommandStatus.PENDING,
+                                createdAt = now, updatedAt = now,
+                                project = if (mode == 2) {
+                                    ProjectKind.GENERAL
+                                } else bulkProject
                             )
                         )
                     }
                     var saved = true
                     if (assigned > 0) {
                         act(
-                            AllTexts.urdu.actBulkTasks, AllTexts.english.actBulkTasks,
-                            assigned.toString()
+                            AllTexts.urdu.actBulkTasks,
+                            AllTexts.english.actBulkTasks,
+                            assigned.toString(),
+                            if (mode == 2) ProjectKind.GENERAL else bulkProject,
+                            if (mode == 2) ActivityKind.WORK
+                            else ActivityKind.MISSION
                         )
                         saved = save()
                     }
@@ -2067,12 +2890,18 @@ class MainActivity : Activity() {
                         // tasks are never lost: show them again so babar
                         // can retry when an account frees or space opens.
                         toast(t.bulkTasksUnassignedKept)
-                        showBulkTasksDialog(kept.joinToString("\n"), chosen)
+                        showBulkTasksDialog(
+                            kept.joinToString("\n"), chosen, mode,
+                            bulkProject, picked
+                        )
                     }
                 }
                 .setNegativeButton(t.cancel) { _, _ ->
                     // Cancel keeps everything typed: reopen the form as it was.
-                    showBulkTasksDialog(linesField.text.toString(), chosen)
+                    showBulkTasksDialog(
+                        linesField.text.toString(), chosen, mode,
+                        bulkProject, picked
+                    )
                 }
                 .show()
             dialog.dismiss()
@@ -2229,9 +3058,9 @@ class MainActivity : Activity() {
                 editing.text = commandText
                 editing.accountId = account.id
                 editing.updatedAt = saveNow
-                act(
-                    AllTexts.urdu.actCommandEdited,
-                    AllTexts.english.actCommandEdited, account.name
+                actFor(
+                    account, AllTexts.urdu.actCommandEdited,
+                    AllTexts.english.actCommandEdited
                 )
                 val saved = save()
                 dialog.dismiss()
@@ -2251,7 +3080,7 @@ class MainActivity : Activity() {
                     createdAt = saveNow, updatedAt = saveNow
                 )
             )
-            act(AllTexts.urdu.actCommandAdded, AllTexts.english.actCommandAdded, account.name)
+            actFor(account, AllTexts.urdu.actCommandAdded, AllTexts.english.actCommandAdded)
             val saved = save()
             dialog.dismiss()
             render()
@@ -2412,7 +3241,12 @@ class MainActivity : Activity() {
                 })
                 meta.addView(
                     text(
-                        (account?.name ?: "—") + "  ·  " + formatTime(command.createdAt),
+                        (account?.name ?: "—") +
+                            if (command.project != ProjectKind.GENERAL) {
+                                "  ·  " +
+                                    Logic.projectLabel(command.project, urdu)
+                            } else "" +
+                            "  ·  " + formatTime(command.createdAt),
                         13f, pal.muted
                     ).apply {
                         layoutParams = LinearLayout.LayoutParams(
@@ -2440,15 +3274,18 @@ class MainActivity : Activity() {
                         when (command.status) {
                             CommandStatus.RUNNING -> act(
                                 AllTexts.urdu.actCommandStarted,
-                                AllTexts.english.actCommandStarted, accountName
+                                AllTexts.english.actCommandStarted, accountName,
+                                command.project
                             )
                             CommandStatus.DONE -> act(
                                 AllTexts.urdu.actCommandDone,
-                                AllTexts.english.actCommandDone, accountName
+                                AllTexts.english.actCommandDone, accountName,
+                                command.project, ActivityKind.DONE
                             )
                             CommandStatus.PENDING -> act(
                                 AllTexts.urdu.actCommandReopened,
-                                AllTexts.english.actCommandReopened, accountName
+                                AllTexts.english.actCommandReopened, accountName,
+                                command.project
                             )
                         }
                         save(); render()
@@ -2481,7 +3318,7 @@ class MainActivity : Activity() {
                                     act(
                                         AllTexts.urdu.actCommandDeleted,
                                         AllTexts.english.actCommandDeleted,
-                                        account?.name ?: "—"
+                                        account?.name ?: "—", command.project
                                     )
                                     val saved = save(); render()
                                     if (saved) toast(t.deleted)
@@ -2503,9 +3340,9 @@ class MainActivity : Activity() {
                                 command.status =
                                     Logic.statusAfterCopyOpen(command.status)
                                 command.updatedAt = System.currentTimeMillis()
-                                act(
-                                    AllTexts.urdu.actCommandStarted,
-                                    AllTexts.english.actCommandStarted, account.name
+                                actFor(
+                                    account, AllTexts.urdu.actCommandStarted,
+                                    AllTexts.english.actCommandStarted
                                 )
                                 save()
                             }
@@ -2578,19 +3415,84 @@ class MainActivity : Activity() {
 
     // ---------- activity tab ----------
 
+    /**
+     * Activity Feed (v1.20): missions, handoffs, done work, credit
+     * returns and plain work in time order, newest first, with a
+     * project filter (All / ISP / Music / Scraper / General). Old
+     * lines without a project are General. One page at a time with
+     * exact shown/total, as before.
+     */
     private fun renderActivity() {
-        if (data.activity.isEmpty()) {
-            content.addView(text(t.noActivity, 14f, pal.muted))
+        content.addView(text(t.feedTitle, 16f, pal.text, bold = true))
+        content.addView(spacer(8))
+        val filterRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+        val filterRow2 = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+        content.addView(filterRow)
+        content.addView(spacer(6))
+        content.addView(filterRow2)
+        var filterCount = 0
+        fun addFeedFilter(label: String, value: ProjectKind?) {
+            val selected = activityProject == value
+            val b = Button(this).apply {
+                text = label
+                textSize = 13f
+                isAllCaps = false
+                minHeight = dp(48)
+                minWidth = 0
+                minimumWidth = 0
+                setPadding(dp(2), dp(4), dp(2), dp(4))
+                background = rounded(
+                    if (selected) pal.accent else pal.chipBg,
+                    pal.cardEdge, 20
+                )
+                setTextColor(if (selected) pal.onAccent else pal.text)
+                setOnClickListener {
+                    activityProject = value
+                    activityShown = Logic.PAGE_SIZE
+                    render()
+                }
+            }
+            val lp = LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+            )
+            lp.marginEnd = if (filterCount == 2 || filterCount == 4) 0 else dp(5)
+            if (filterCount < 3) filterRow.addView(b, lp)
+            else filterRow2.addView(b, lp)
+            filterCount++
+        }
+        addFeedFilter(t.filterAll, null)
+        addFeedFilter(Logic.projectLabel(ProjectKind.ISP, urdu), ProjectKind.ISP)
+        addFeedFilter(Logic.projectLabel(ProjectKind.MUSIC, urdu), ProjectKind.MUSIC)
+        addFeedFilter(
+            Logic.projectLabel(ProjectKind.SCRAPER, urdu), ProjectKind.SCRAPER
+        )
+        addFeedFilter(
+            Logic.projectLabel(ProjectKind.GENERAL, urdu), ProjectKind.GENERAL
+        )
+        content.addView(spacer(12))
+        val feed = Logic.activityFeed(data, activityProject)
+        if (feed.isEmpty()) {
+            content.addView(text(
+                if (data.activity.isEmpty()) t.noActivity else t.noMatch,
+                14f, pal.muted
+            ))
             return
         }
-        // One page at a time, exact shown/total on the button; the
-        // repaint keeps the scroll position.
-        val window = Logic.pageWindow(data.activity.size, activityShown)
+        val window = Logic.pageWindow(feed.size, activityShown)
         activityShown = window.shown
         val card = card()
-        for (item in data.activity.take(window.shown)) {
+        for (item in feed.take(window.shown)) {
             card.addView(text(if (urdu) item.urdu else item.english, 14.5f, pal.text))
-            card.addView(text(formatTime(item.at), 12f, pal.muted))
+            card.addView(text(
+                kindLabel(item.kind) + "  ·  " +
+                    Logic.projectLabel(item.project, urdu) + "  ·  " +
+                    formatTime(item.at),
+                12f, pal.muted
+            ))
             card.addView(spacer(8))
         }
         content.addView(card)
@@ -2846,7 +3748,11 @@ class MainActivity : Activity() {
                         // must not come back, and an old backup time would
                         // hide the reminder for the new data.
                         undoCache.clear()
+                        selectedAgentId = null
+                        activityProject = null
                         prefs().edit()
+                            .remove("mission_draft")
+                            .remove("mission_draft_project")
                             .remove("data_corrupt_backup").remove("data_corrupt_at")
                             .remove("data_before_import").remove("data_before_import_at")
                             .remove("deleted_account_undo").remove("deleted_account_at")

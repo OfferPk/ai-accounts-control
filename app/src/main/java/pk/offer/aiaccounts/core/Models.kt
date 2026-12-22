@@ -16,6 +16,23 @@ enum class AccountState { OPEN, CLOSED, PERMISSION }
 
 enum class CommandStatus { PENDING, RUNNING, DONE }
 
+/**
+ * Army role of an agent account (v1.20). Additive: accounts and backups
+ * from before v1.20 read as [ISP], Chief's main work, until babar picks
+ * another role in Edit. The role only shapes the mission prompt and the
+ * Auto-Pick squad; it never changes login, credit or command behaviour.
+ */
+enum class AgentRole { COMMANDER, ISP, MUSIC, SCRAPER, QA, RESEARCHER }
+
+/**
+ * Project an account, command or activity line belongs to (v1.20).
+ * Additive: old data reads as [GENERAL] and shows under General and All.
+ */
+enum class ProjectKind { ISP, MUSIC, SCRAPER, GENERAL }
+
+/** What an activity line is about (v1.20); old lines read as [WORK]. */
+enum class ActivityKind { WORK, MISSION, HANDOFF, DONE, CREDIT }
+
 data class Account(
     val id: String,
     var name: String,
@@ -32,7 +49,11 @@ data class Account(
     /** Last time babar opened this account's service from the app, 0 = never. */
     var lastOpenedAt: Long = 0L,
     /** Since when the account is in its current state, 0 = not recorded. */
-    var stateSince: Long = 0L
+    var stateSince: Long = 0L,
+    /** Army role (v1.20, additive); old accounts read as ISP. */
+    var role: AgentRole = AgentRole.ISP,
+    /** Main project (v1.20, additive); old accounts read as General. */
+    var project: ProjectKind = ProjectKind.GENERAL
 )
 
 data class CommandItem(
@@ -41,7 +62,9 @@ data class CommandItem(
     var text: String,
     var status: CommandStatus,
     val createdAt: Long,
-    var updatedAt: Long
+    var updatedAt: Long,
+    /** Project this work belongs to (v1.20, additive); old = General. */
+    var project: ProjectKind = ProjectKind.GENERAL
 )
 
 /** One recent-activity line, kept in both languages so switching is instant. */
@@ -49,7 +72,11 @@ data class ActivityItem(
     val id: String,
     val urdu: String,
     val english: String,
-    val at: Long
+    val at: Long,
+    /** Project for the feed filter (v1.20, additive); old = General. */
+    val project: ProjectKind = ProjectKind.GENERAL,
+    /** Mission/handoff/done/credit/work (v1.20, additive); old = Work. */
+    val kind: ActivityKind = ActivityKind.WORK
 )
 
 class AppData(
@@ -65,6 +92,9 @@ data class ServicePreset(val name: String, val url: String)
 
 object Services {
     val presets: List<ServicePreset> = listOf(
+        // Muse first (Chief, 2026-12-23): quick-add, the account form
+        // and bulk-add all default to the first preset.
+        ServicePreset("Muse", "https://muse.ai"),
         ServicePreset("Claude", "https://claude.ai"),
         ServicePreset("Gemini", "https://gemini.google.com"),
         ServicePreset("ChatGPT", "https://chatgpt.com"),

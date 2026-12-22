@@ -39,6 +39,10 @@ object Store {
             o.put("creditResetAt", a.creditResetAt)
             o.put("lastOpenedAt", a.lastOpenedAt)
             o.put("stateSince", a.stateSince)
+            // Army fields (v1.20, additive): old apps ignore them,
+            // old backups without them read as ISP / General.
+            o.put("role", a.role.name)
+            o.put("project", a.project.name)
             o.put("createdAt", a.createdAt)
             accounts.put(o)
         }
@@ -53,6 +57,7 @@ object Store {
             o.put("status", c.status.name)
             o.put("createdAt", c.createdAt)
             o.put("updatedAt", c.updatedAt)
+            o.put("project", c.project.name)
             commands.put(o)
         }
         root.put("commands", commands)
@@ -64,6 +69,8 @@ object Store {
             o.put("urdu", item.urdu)
             o.put("english", item.english)
             o.put("at", item.at)
+            o.put("project", item.project.name)
+            o.put("kind", item.kind.name)
             activity.put(o)
         }
         root.put("activity", activity)
@@ -221,7 +228,11 @@ object Store {
                     ),
                     stateSince = Logic.coerceTimestamp(
                         o.optLong("stateSince", 0L)
-                    )
+                    ),
+                    // Additive army fields: missing or unknown values
+                    // fall back safely, never drop the account.
+                    role = Logic.roleFromName(o.optString("role")),
+                    project = Logic.projectFromName(o.optString("project"))
                 )
             )
         }
@@ -258,7 +269,8 @@ object Store {
                     createdAt = Logic.coerceTimestamp(o.optLong("createdAt", 0L)),
                     updatedAt = Logic.coerceTimestamp(
                         o.optLong("updatedAt", o.optLong("createdAt", 0L))
-                    )
+                    ),
+                    project = Logic.projectFromName(o.optString("project"))
                 )
             )
         }
@@ -285,7 +297,9 @@ object Store {
                     id = o.optString("id").ifBlank { Logic.newId() },
                     urdu = urdu,
                     english = english,
-                    at = Logic.coerceTimestamp(o.optLong("at", 0L))
+                    at = Logic.coerceTimestamp(o.optLong("at", 0L)),
+                    project = Logic.projectFromName(o.optString("project")),
+                    kind = Logic.activityKindFromName(o.optString("kind"))
                 )
             )
         }

@@ -11,8 +11,8 @@ android {
         applicationId = "pk.offer.aiaccounts"
         minSdk = 26
         targetSdk = 34
-        versionCode = 13
-        versionName = "1.12"
+        versionCode = 20
+        versionName = "1.20"
     }
 
     // One fixed signing key for every version, from v1.0 onward, so each new

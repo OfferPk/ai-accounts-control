@@ -129,6 +129,53 @@ jobs:
           fi
           echo "OK: package, version and signing certificate verified"
 
+      # Installing bharosa, part 2 (v1.20): a misaligned APK or a
+      # compressed resources.arsc can stall on the phone installer,
+      # so both are proven here on every build and release, beside
+      # the identity check above. Manifest entries are read back
+      # from the built APK itself, not only from the source file.
+      - name: Verify APK alignment, resources.arsc stored, manifest entries
+        run: |
+          APK=app/build/outputs/apk/release/app-release.apk
+          ZIPALIGN=$(find "$ANDROID_HOME/build-tools" -name zipalign | sort -V | tail -1)
+          AAPT2=$(find "$ANDROID_HOME/build-tools" -name aapt2 | sort -V | tail -1)
+          echo "Using $ZIPALIGN and $AAPT2"
+          "$ZIPALIGN" -c -v 4 "$APK" | tee /tmp/zipalign.txt
+          grep -q "Verification successful" /tmp/zipalign.txt
+          python3 - <<'PY'
+          import struct, zipfile
+          apk = "app/build/outputs/apk/release/app-release.apk"
+          with zipfile.ZipFile(apk) as z:
+              names = z.namelist()
+              assert "resources.arsc" in names, "resources.arsc missing"
+              info = z.getinfo("resources.arsc")
+              assert info.compress_type == zipfile.ZIP_STORED, (
+                  "resources.arsc is compressed, must be Stored: "
+                  + str(info.compress_type))
+              with open(apk, "rb") as fh:
+                  fh.seek(info.header_offset)
+                  header = fh.read(30)
+              assert header[:4] == b"PK\x03\x04", "bad local header"
+              name_len, extra_len = struct.unpack("<HH", header[26:30])
+              data_offset = info.header_offset + 30 + name_len + extra_len
+              assert data_offset % 4 == 0, (
+                  "resources.arsc data offset not 4-byte aligned: "
+                  + str(data_offset))
+              print("resources.arsc Stored, data offset", data_offset,
+                    "4-byte aligned")
+          PY
+          "$AAPT2" dump xmltree "$APK" --file AndroidManifest.xml > /tmp/manifest.txt
+          grep -q "E: manifest" /tmp/manifest.txt
+          grep -q "E: application" /tmp/manifest.txt
+          grep -q "E: activity" /tmp/manifest.txt
+          grep -q "pk.offer.aiaccounts" /tmp/manifest.txt
+          if grep -q "uses-permission" /tmp/manifest.txt; then
+            echo "Built manifest requests a permission - failing"
+            exit 1
+          fi
+          echo "OK: zipalign 4, resources.arsc Stored and aligned, manifest entries verified"
+          echo "::notice title=APK alignment::zipalign -c 4 OK, resources.arsc Stored and 4-byte aligned, manifest entries OK, zero permissions"
+
       - name: Upload APK artifact
         uses: actions/upload-artifact@v7
         with:

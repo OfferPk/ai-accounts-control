@@ -550,8 +550,12 @@ object Logic {
         return before - data.commands.size
     }
 
-    fun addActivity(data: AppData, urdu: String, english: String, now: Long) {
-        data.activity.add(0, ActivityItem(newId(), urdu, english, now))
+    fun addActivity(
+        data: AppData, urdu: String, english: String, now: Long,
+        project: ProjectKind = ProjectKind.GENERAL,
+        kind: ActivityKind = ActivityKind.WORK
+    ) {
+        data.activity.add(0, ActivityItem(newId(), urdu, english, now, project, kind))
         while (data.activity.size > MAX_ACTIVITY) {
             data.activity.removeAt(data.activity.size - 1)
         }
@@ -917,6 +921,421 @@ object Logic {
         return lastBackupAt <= 0L || now - lastBackupAt >= BACKUP_REMINDER_MS
     }
 
+
+    // ---------- Muse Army Command Center (v1.20) ----------
+    // Roles, projects, rail status, Auto-Pick squad, mission and
+    // handoff prompts, activity feed. Pure logic, fully unit-tested.
+    // Hard lines: no password/cookie/token is ever asked for, saved or
+    // put in a prompt; opening a service is a link hand-off and babar
+    // logs in himself. A pasted handoff reply is used only to build
+    // the prompt text the caller copies; it is never stored here.
+
+    /** Most agents Auto-Pick puts on one mission. */
+    const val MAX_SQUAD = 5
+
+    /** One mission text; prompt overhead still fits the command ceiling. */
+    const val MAX_MISSION_CHARS = 7000
+
+    /**
+     * Pasted handoff reply ceiling. Longer text is refused with the
+     * exact count and kept on screen, never silently cut.
+     */
+    const val MAX_HANDOFF_CHARS = 20000
+
+    /**
+     * Safe role parse for backup import; unknown/missing = ISP, and a
+     * hand-written "CODER" from an early draft also reads as ISP, so
+     * no account is ever dropped over its role word.
+     */
+    fun roleFromName(raw: String?): AgentRole {
+        val key = raw?.trim()?.uppercase()
+        if (key == "CODER") return AgentRole.ISP
+        return AgentRole.values().firstOrNull { it.name == key }
+            ?: AgentRole.ISP
+    }
+
+    /** Safe project parse for backup import; unknown/missing = General. */
+    fun projectFromName(raw: String?): ProjectKind =
+        ProjectKind.values().firstOrNull { it.name == raw?.trim()?.uppercase() }
+            ?: ProjectKind.GENERAL
+
+    /** Safe activity-kind parse; unknown/missing = Work. */
+    fun activityKindFromName(raw: String?): ActivityKind =
+        ActivityKind.values().firstOrNull { it.name == raw?.trim()?.uppercase() }
+            ?: ActivityKind.WORK
+
+    /** Role name in the chosen language, one wording everywhere. */
+    fun roleLabel(role: AgentRole, urdu: Boolean): String = if (urdu) {
+        when (role) {
+            AgentRole.COMMANDER -> "کمانڈر"
+            AgentRole.ISP -> "آئی ایس پی"
+            AgentRole.MUSIC -> "میوزک"
+            AgentRole.SCRAPER -> "اسکریپر"
+            AgentRole.QA -> "جانچ"
+            AgentRole.RESEARCHER -> "محقق"
+        }
+    } else {
+        when (role) {
+            AgentRole.COMMANDER -> "Commander"
+            AgentRole.ISP -> "ISP"
+            AgentRole.MUSIC -> "Music"
+            AgentRole.SCRAPER -> "Scraper"
+            AgentRole.QA -> "QA"
+            AgentRole.RESEARCHER -> "Researcher"
+        }
+    }
+
+    /** Project name in the chosen language, one wording everywhere. */
+    fun projectLabel(project: ProjectKind, urdu: Boolean): String = if (urdu) {
+        when (project) {
+            ProjectKind.ISP -> "آئی ایس پی"
+            ProjectKind.MUSIC -> "میوزک"
+            ProjectKind.SCRAPER -> "اسکریپر"
+            ProjectKind.GENERAL -> "عام"
+        }
+    } else {
+        when (project) {
+            ProjectKind.ISP -> "ISP"
+            ProjectKind.MUSIC -> "Music"
+            ProjectKind.SCRAPER -> "Scraper"
+            ProjectKind.GENERAL -> "General"
+        }
+    }
+
+    /** Rail colour state: green ready, yellow credit low, red resting. */
+    enum class RailStatus { READY, CREDIT_LOW, RESTING }
+
+    /**
+     * Green only when ON, open and credit fine. OFF, closed or
+     * permission-waiting is red resting even if credit is also low,
+     * because that agent cannot take work at all. Credit-low on an
+     * otherwise open agent is yellow.
+     */
+    fun railStatus(account: Account, now: Long): RailStatus = when {
+        !account.isOn || account.state != AccountState.OPEN ->
+            RailStatus.RESTING
+        isCreditLow(account, now) -> RailStatus.CREDIT_LOW
+        else -> RailStatus.READY
+    }
+
+    /** Round rail initial: first letter/digit of the name, else "?". */
+    fun initialFor(name: String): String {
+        val first = name.trim().firstOrNull { it.isLetterOrDigit() }
+            ?: return "?"
+        return first.uppercaseChar().toString()
+    }
+
+    /** Why Auto-Pick chose an agent; the screen words it in Urdu/English. */
+    enum class SquadReason { READY, CREDIT_OK, PROJECT_MATCH, ROLE_FIT, LIGHT_LOAD }
+
+    data class SquadPick(val account: Account, val reasons: List<SquadReason>)
+
+    /**
+     * Role order for a project: the project's own specialist first,
+     * then Commander and QA, then the rest. General work wants the
+     * Commander first. Roles and projects stay separate lists; this
+     * is only where they are joined for Auto-Pick.
+     */
+    fun squadRoleOrder(project: ProjectKind): List<AgentRole> = when (project) {
+        ProjectKind.ISP -> listOf(
+            AgentRole.ISP, AgentRole.COMMANDER, AgentRole.QA,
+            AgentRole.RESEARCHER, AgentRole.MUSIC, AgentRole.SCRAPER
+        )
+        ProjectKind.MUSIC -> listOf(
+            AgentRole.MUSIC, AgentRole.COMMANDER, AgentRole.QA,
+            AgentRole.RESEARCHER, AgentRole.ISP, AgentRole.SCRAPER
+        )
+        ProjectKind.SCRAPER -> listOf(
+            AgentRole.SCRAPER, AgentRole.COMMANDER, AgentRole.QA,
+            AgentRole.RESEARCHER, AgentRole.ISP, AgentRole.MUSIC
+        )
+        ProjectKind.GENERAL -> listOf(
+            AgentRole.COMMANDER, AgentRole.ISP, AgentRole.MUSIC,
+            AgentRole.SCRAPER, AgentRole.QA, AgentRole.RESEARCHER
+        )
+    }
+
+    /**
+     * Best squad for one mission, from babar's own manual state only.
+     * Only ready agents count: ON, open, credit not low, link written.
+     * Role variety first (one of each wanted role), then the best
+     * remaining agents fill up to [MAX_SQUAD]. Inside a role the order
+     * is project match, least active work, least work today, longest
+     * idle, then name. Counts come from one pass over the commands.
+     * Empty when nobody is ready; the screen says so plainly and
+     * manual picking still works with its warnings.
+     */
+    fun autoPickSquad(
+        data: AppData, project: ProjectKind, now: Long,
+        maxAgents: Int = MAX_SQUAD
+    ): List<SquadPick> {
+        val limit = maxAgents.coerceIn(0, MAX_SQUAD)
+        if (limit == 0) return emptyList()
+        val counts = accountCounts(data, now)
+        val roleOrder = squadRoleOrder(project)
+        fun projectRank(account: Account): Int = when {
+            account.project == project -> 0
+            account.project == ProjectKind.GENERAL -> 1
+            else -> 2
+        }
+        val bestFirst = compareBy<Account> { projectRank(it) }
+            .thenBy { counts[it.id]?.active ?: 0 }
+            .thenBy { counts[it.id]?.today ?: 0 }
+            .thenBy { counts[it.id]?.lastAt ?: 0L }
+            .thenBy { naturalNameKey(it.name) }
+        val ready = data.accounts.filter {
+            railStatus(it, now) == RailStatus.READY && openUrlFor(it) != null
+        }.sortedWith(bestFirst)
+        if (ready.isEmpty()) return emptyList()
+        val chosen = mutableListOf<Account>()
+        // One of each wanted role first, so the squad can plan, build
+        // and check instead of five of the same kind.
+        for (role in roleOrder) {
+            if (chosen.size >= limit) break
+            ready.firstOrNull { it.role == role && it !in chosen }
+                ?.let { chosen.add(it) }
+        }
+        // Then fill with the best remaining, in role order.
+        val fillOrder = ready.sortedWith(
+            compareBy<Account> { roleOrder.indexOf(it.role) }.then(bestFirst)
+        )
+        for (account in fillOrder) {
+            if (chosen.size >= limit) break
+            if (account !in chosen) chosen.add(account)
+        }
+        return chosen
+            .sortedWith(
+                compareBy<Account> { roleOrder.indexOf(it.role) }
+                    .thenBy { naturalNameKey(it.name) }
+            )
+            .map { account ->
+                val reasons = mutableListOf(
+                    SquadReason.READY, SquadReason.CREDIT_OK
+                )
+                if (account.project == project &&
+                    project != ProjectKind.GENERAL
+                ) {
+                    reasons.add(SquadReason.PROJECT_MATCH)
+                }
+                if (roleOrder.indexOf(account.role) < 3) {
+                    reasons.add(SquadReason.ROLE_FIT)
+                }
+                if ((counts[account.id]?.active ?: 0) == 0) {
+                    reasons.add(SquadReason.LIGHT_LOAD)
+                }
+                SquadPick(account, reasons)
+            }
+    }
+
+
+    /**
+     * Role a written task line points at, from plain words in English
+     * or Urdu, or null when the line names no kind of work. Used only
+     * to prefer a matching squad member; load still spreads, and a
+     * line with no match goes to the least busy agent as before.
+     */
+    fun roleForTask(task: String): AgentRole? {
+        val text = task.lowercase()
+        fun has(vararg words: String) = words.any { text.contains(it) }
+        return when {
+            has("isp", "bill", "package", "fiber", "customer", "dues",
+                "آئی ایس پی", "بل", "پیکیج", "فائبر", "گاہک") -> AgentRole.ISP
+            has("music", "song", "download", "naat", "qawwali", "player",
+                "میوزک", "گانا", "نعت", "قوالی", "ڈاؤن لوڈ") -> AgentRole.MUSIC
+            has("scrap", "collect", "list of", "directory", "data entry",
+                "اسکریپ", "ڈیٹا جمع", "فہرست") -> AgentRole.SCRAPER
+            has("test", "check", "bug", "verify", "qa ",
+                "جانچ", "ٹیسٹ", "غلطی") -> AgentRole.QA
+            has("research", "search", "find out", "compare",
+                "تحقیق", "تلاش", "موازنہ") -> AgentRole.RESEARCHER
+            has("plan", "report", "coordinate", "summary",
+                "منصوبہ", "رپورٹ", "خلاصہ") -> AgentRole.COMMANDER
+            else -> null
+        }
+    }
+
+    /**
+     * Shares written task lines among a chosen squad (manual picks or
+     * the Auto-Pick squad): a line that names a kind of work prefers
+     * that role in the squad, otherwise the least busy agent takes
+     * it, counting lines already handed out in this round so the
+     * load spreads. Pure: does not mutate [data]. An empty squad
+     * leaves every task unassigned (null), never dropped.
+     */
+    fun distributeToSquad(
+        data: AppData, tasks: List<String>, squad: List<Account>,
+        now: Long
+    ): List<Pair<String, Account?>> {
+        if (squad.isEmpty()) return tasks.map { it to null }
+        val counts = accountCounts(data, now)
+        val extraLoad = mutableMapOf<String, Int>()
+        fun load(account: Account): Int =
+            (counts[account.id]?.active ?: 0) + (extraLoad[account.id] ?: 0)
+        val leastBusy = compareBy<Account> { load(it) }
+            .thenBy { counts[it.id]?.today ?: 0 }
+            .thenBy { counts[it.id]?.lastAt ?: 0L }
+            .thenBy { naturalNameKey(it.name) }
+        return tasks.map { task ->
+            val wanted = roleForTask(task)
+            val matching = if (wanted == null) emptyList()
+                else squad.filter { it.role == wanted }
+            val chosen = (matching.ifEmpty { squad }).minWith(leastBusy)
+            extraLoad[chosen.id] = (extraLoad[chosen.id] ?: 0) + 1
+            task to chosen
+        }
+    }
+
+    /** What each role is told to do on a mission, in both languages. */
+    fun roleInstruction(role: AgentRole, urdu: Boolean): String = if (urdu) {
+        when (role) {
+            AgentRole.COMMANDER ->
+                "آپ کمانڈر ہیں: کام کو حصوں میں بانٹیں، ترتیب طے کریں، ہر حصے کی ذمہ داری صاف لکھیں اور آخر میں ساری رپورٹ اکٹھی کر کے دیں۔"
+            AgentRole.ISP ->
+                "آپ آئی ایس پی والے ہیں: پہلے متعلقہ کوڈ اور موجودہ حالت دیکھیں، گاہک کا اصل ڈیٹا کبھی استعمال نہ کریں، مکمل کام کر کے ٹیسٹ چلائیں اور نتیجہ ثبوت کے ساتھ لکھیں۔"
+            AgentRole.MUSIC ->
+                "آپ میوزک والے ہیں: ڈاؤن لوڈ، اپڈیٹ اور لائبریری کا چلتا ہوا طریقہ نہ توڑیں، گانے، نعت اور قوالی کبھی آپس میں نہ ملائیں، مکمل کام کر کے ٹیسٹ چلائیں اور نتیجہ ثبوت کے ساتھ لکھیں۔"
+            AgentRole.QA ->
+                "آپ جانچ والے ہیں: کام کو خود آزما کر دیکھیں، غلطیاں اور کمزوریاں ثبوت کے ساتھ لکھیں، اور ہر غلطی کے ساتھ اس کا حل بھی بتائیں۔"
+            AgentRole.SCRAPER ->
+                "آپ ڈیٹا جمع کرنے والے ہیں: صرف عام اور سرکاری معلومات جمع کریں، ہر ریکارڈ کی قسم الگ رکھیں، گنتی پوری اور درست لکھیں، ذاتی معلومات شامل نہ کریں۔"
+            AgentRole.RESEARCHER ->
+                "آپ محقق ہیں: پہلے اصل ذرائع سے معلومات کی تصدیق کریں، جو بات ثابت نہ ہو اسے صاف لکھیں، اور آخر میں مختصر نتیجہ اور اگلا قدم بتائیں۔"
+        }
+    } else {
+        when (role) {
+            AgentRole.COMMANDER ->
+                "You are the Commander: split the work into parts, set the order, name who owns each part, and give one combined report at the end."
+            AgentRole.ISP ->
+                "You are the ISP agent: read the related code and current state first, never use real customer data, do the complete work, run the tests, and report with exact proof."
+            AgentRole.MUSIC ->
+                "You are the Music agent: never break the working download, update or library path, never mix songs, naat and qawwali, do the complete work, run the tests, and report with exact proof."
+            AgentRole.QA ->
+                "You are QA: try the work yourself, list every fault and weakness with proof, and give the fix plan beside each finding."
+            AgentRole.SCRAPER ->
+                "You are the Scraper: collect only public and official information, keep every record in its own category, report exact counts, and never include personal information."
+            AgentRole.RESEARCHER ->
+                "You are the Researcher: verify from original sources first, mark anything unproven plainly, and end with a short conclusion and the next step."
+        }
+    }
+
+    /**
+     * Ready-to-paste prompt for one agent on one mission. Empty when
+     * the mission is blank. The prompt never asks for a password,
+     * cookie or token; login stays with babar himself.
+     */
+    fun missionPrompt(
+        account: Account, mission: String, project: ProjectKind,
+        urdu: Boolean
+    ): String {
+        val task = mission.trim()
+        if (task.isEmpty()) return ""
+        return if (urdu) {
+            buildString {
+                append("چیف کا مشن — منصوبہ: ")
+                append(projectLabel(project, true))
+                append("\nآپ کا نام: ").append(account.name)
+                append("  ·  کام: ").append(roleLabel(account.role, true))
+                if (account.service.isNotBlank()) {
+                    append("  ·  سروس: ").append(account.service)
+                }
+                append("\n\n").append(roleInstruction(account.role, true))
+                append("\n\nاصل کام:\n").append(task)
+                append("\n\nقاعدے: کوئی چیز حذف نہ کریں، موجودہ سہولت نہ توڑیں، ")
+                append("رپورٹ میں درست گنتی اور ثبوت لکھیں، اندازہ نہ لگائیں۔ ")
+                append("پاس ورڈ، کوکی یا ٹوکن نہ مانگیں اور نہ استعمال کریں؛ ")
+                append("لاگ اِن چیف خود کریں گے۔")
+                append("\nآخر میں مختصر حوالگی خلاصہ دیں: کیا مکمل ہوا، ")
+                append("کون سی فائل یا PR، ٹیسٹ کا نتیجہ، اگلا قدم، اور کوئی رکاوٹ ہو تو وہ۔")
+            }
+        } else {
+            buildString {
+                append("Chief's mission — project: ")
+                append(projectLabel(project, false))
+                append("\nYour name: ").append(account.name)
+                append("  ·  Role: ").append(roleLabel(account.role, false))
+                if (account.service.isNotBlank()) {
+                    append("  ·  Service: ").append(account.service)
+                }
+                append("\n\n").append(roleInstruction(account.role, false))
+                append("\n\nThe task:\n").append(task)
+                append("\n\nRules: delete nothing, break no existing feature, ")
+                append("report exact counts with proof, never guess. ")
+                append("Do not ask for or use any password, cookie or token; ")
+                append("Chief logs in himself.")
+                append("\nEnd with a short handoff summary: what is done, ")
+                append("which files or PR, test result, next step, and any blocker.")
+            }
+        }
+    }
+
+    /**
+     * Ready-to-paste handoff prompt: one agent's reply, passed to the
+     * next agent with the project and both names/roles. The reply is
+     * copied verbatim between clear markers. Empty when the reply is
+     * blank. The caller copies this text; nothing here is stored.
+     */
+    fun handoffPrompt(
+        from: Account, to: Account, project: ProjectKind,
+        reply: String, urdu: Boolean
+    ): String {
+        val pasted = reply.trim()
+        if (pasted.isEmpty()) return ""
+        return if (urdu) {
+            buildString {
+                append("چیف کی حوالگی — منصوبہ: ")
+                append(projectLabel(project, true))
+                append("\nبھیجنے والا: ").append(from.name)
+                append(" (").append(roleLabel(from.role, true)).append(")")
+                append("\nلینے والا: ").append(to.name)
+                append(" (").append(roleLabel(to.role, true)).append(")")
+                append("\n\n").append(roleInstruction(to.role, true))
+                append("\n\nپچھلے ایجنٹ کا جواب، جیسا آیا ویسا:\n")
+                append("----- جواب شروع -----\n").append(pasted)
+                append("\n----- جواب ختم -----")
+                append("\n\nاس جواب کو بنیاد بنا کر کام آگے بڑھائیں۔ ")
+                append("جو بات ثابت نہ ہو اسے پہلے جانچیں، کوئی چیز حذف نہ کریں، ")
+                append("موجودہ سہولت نہ توڑیں، اور رپورٹ میں درست گنتی اور ثبوت لکھیں۔ ")
+                append("پاس ورڈ، کوکی یا ٹوکن نہ مانگیں اور نہ استعمال کریں؛ ")
+                append("لاگ اِن چیف خود کریں گے۔")
+                append("\nآخر میں مختصر حوالگی خلاصہ دیں: کیا مکمل ہوا، ")
+                append("کون سی فائل یا PR، ٹیسٹ کا نتیجہ، اگلا قدم، اور کوئی رکاوٹ ہو تو وہ۔")
+            }
+        } else {
+            buildString {
+                append("Chief's handoff — project: ")
+                append(projectLabel(project, false))
+                append("\nFrom: ").append(from.name)
+                append(" (").append(roleLabel(from.role, false)).append(")")
+                append("\nTo: ").append(to.name)
+                append(" (").append(roleLabel(to.role, false)).append(")")
+                append("\n\n").append(roleInstruction(to.role, false))
+                append("\n\nThe previous agent's reply, exactly as received:\n")
+                append("----- reply start -----\n").append(pasted)
+                append("\n----- reply end -----")
+                append("\n\nContinue the work from this reply. ")
+                append("Check anything unproven first, delete nothing, ")
+                append("break no existing feature, and report exact counts with proof. ")
+                append("Do not ask for or use any password, cookie or token; ")
+                append("Chief logs in himself.")
+                append("\nEnd with a short handoff summary: what is done, ")
+                append("which files or PR, test result, next step, and any blocker.")
+            }
+        }
+    }
+
+    /**
+     * Activity feed in time order, newest first. [project] null means
+     * all projects; old lines without a project are General, so they
+     * show under All and General and nowhere else. One filter pass
+     * plus one stable sort of the kept lines; stored order untouched.
+     */
+    fun activityFeed(
+        data: AppData, project: ProjectKind?
+    ): List<ActivityItem> =
+        data.activity
+            .filter { project == null || it.project == project }
+            .sortedByDescending { it.at }
+
     // ---------- shape / one-hand helpers (v1.9) ----------
 
     /** WCAG contrast ratio between two ARGB colours, 1.0 to 21.0. */
@@ -972,7 +1391,17 @@ object Logic {
 data class PaletteColors(
     val bg: Int, val card: Int, val cardEdge: Int, val text: Int,
     val muted: Int, val accent: Int, val onAccent: Int, val green: Int,
-    val amber: Int, val red: Int, val chipBg: Int
+    val amber: Int, val red: Int, val chipBg: Int,
+    // Army header (v1.20): deep black in BOTH themes, with its own
+    // bright text/status colours so the rail stays readable on black
+    // even when the rest of the app is in the light theme.
+    val headerBg: Int = 0xFF050807.toInt(),
+    val headerText: Int = 0xFFF5F8F6.toInt(),
+    val headerMuted: Int = 0xFFB9C4BE.toInt(),
+    val headerGreen: Int = 0xFF2FBF7F.toInt(),
+    val headerAmber: Int = 0xFFF2B544.toInt(),
+    val headerRed: Int = 0xFFF26D6D.toInt(),
+    val headerChipBg: Int = 0xFF16201C.toInt()
 ) {
     companion object {
         val dark = PaletteColors(
