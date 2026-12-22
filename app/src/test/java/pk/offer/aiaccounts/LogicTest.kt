@@ -1428,5 +1428,16 @@ class LogicTest {
             assertTrue(urduText != englishText)
         }
         assertTrue(en.appName.contains("Army Command Center"))
+        // Every army text exists in both languages, none blank. The
+        // army set is its own class so no constructor passes the JVM
+        // 255-argument limit (the v1.20 first CI failure).
+        val armyFields = ur.army.javaClass.declaredFields
+            .filter { it.type == String::class.java }
+        assertTrue(armyFields.size >= 50)
+        for (field in armyFields) {
+            field.isAccessible = true
+            assertTrue(field.name, (field.get(ur.army) as String).isNotBlank())
+            assertTrue(field.name, (field.get(en.army) as String).isNotBlank())
+        }
     }
 }

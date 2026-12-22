@@ -224,7 +224,69 @@ data class Texts(
     val doneTotal: String,
     val bulkQuickCount: String,
     val moreAccounts: String,
-    // v1.20 Muse Army Command Center.
+    val army: ArmyTexts
+) {
+    // v1.20 army texts live in ArmyTexts: one constructor with all
+    // 275 strings would pass the JVM 255-argument limit and the class
+    // would not load. These delegates keep t.addAgent etc. working.
+    val addAgent: String get() = army.addAgent
+    val agentReady: String get() = army.agentReady
+    val agentCreditLow: String get() = army.agentCreditLow
+    val agentResting: String get() = army.agentResting
+    val agentRole: String get() = army.agentRole
+    val project: String get() = army.project
+    val missionTitle: String get() = army.missionTitle
+    val missionBody: String get() = army.missionBody
+    val missionText: String get() = army.missionText
+    val missionHint: String get() = army.missionHint
+    val autoPick: String get() = army.autoPick
+    val pickAgents: String get() = army.pickAgents
+    val manualPickHint: String get() = army.manualPickHint
+    val squadTitle: String get() = army.squadTitle
+    val missionPreview: String get() = army.missionPreview
+    val missionCreate: String get() = army.missionCreate
+    val missionDone: String get() = army.missionDone
+    val missionRequired: String get() = army.missionRequired
+    val missionTooLong: String get() = army.missionTooLong
+    val missionNoSquad: String get() = army.missionNoSquad
+    val clearDraft: String get() = army.clearDraft
+    val copyPrompt: String get() = army.copyPrompt
+    val copyPromptOpen: String get() = army.copyPromptOpen
+    val promptCopied: String get() = army.promptCopied
+    val handoffTitle: String get() = army.handoffTitle
+    val handoffBody: String get() = army.handoffBody
+    val handoffFrom: String get() = army.handoffFrom
+    val handoffTo: String get() = army.handoffTo
+    val handoffReply: String get() = army.handoffReply
+    val handoffReplyHint: String get() = army.handoffReplyHint
+    val handoffMake: String get() = army.handoffMake
+    val handoffTooLong: String get() = army.handoffTooLong
+    val handoffRequired: String get() = army.handoffRequired
+    val handoffDone: String get() = army.handoffDone
+    val handoffSameAgent: String get() = army.handoffSameAgent
+    val actMission: String get() = army.actMission
+    val actHandoff: String get() = army.actHandoff
+    val reasonReady: String get() = army.reasonReady
+    val reasonCreditOk: String get() = army.reasonCreditOk
+    val reasonProject: String get() = army.reasonProject
+    val reasonRole: String get() = army.reasonRole
+    val reasonLight: String get() = army.reasonLight
+    val kindWork: String get() = army.kindWork
+    val kindMission: String get() = army.kindMission
+    val kindHandoff: String get() = army.kindHandoff
+    val kindDone: String get() = army.kindDone
+    val kindCredit: String get() = army.kindCredit
+    val feedTitle: String get() = army.feedTitle
+    val bulkModeTitle: String get() = army.bulkModeTitle
+    val bulkModeSquad: String get() = army.bulkModeSquad
+    val bulkModePick: String get() = army.bulkModePick
+    val bulkModeOld: String get() = army.bulkModeOld
+    val bulkSquadHint: String get() = army.bulkSquadHint
+    val close: String get() = army.close
+}
+
+/** v1.20 Muse Army texts, Urdu and English like [Texts]. */
+data class ArmyTexts(
     val addAgent: String,
     val agentReady: String,
     val agentCreditLow: String,
@@ -504,6 +566,7 @@ object AllTexts {
         doneTotal = "کل مکمل",
         bulkQuickCount = "جلدی تعداد چن لیں:",
         moreAccounts = "مزید اکاؤنٹ:",
+        army = ArmyTexts(
         addAgent = "ایجنٹ شامل کریں",
         agentReady = "تیار ہے",
         agentCreditLow = "کریڈٹ کم ہے",
@@ -558,6 +621,7 @@ object AllTexts {
         bulkModeOld = "پرانا طریقہ — سب تیار اکاؤنٹ",
         bulkSquadHint = "دستے والے طریقے میں ہر کام ایجنٹ کے کام کے مطابق پیغام بن کر ملے گا۔ پرانا طریقہ ویسا ہی چلے گا جیسا پہلے تھا۔",
         close = "بند کریں"
+        )
     )
 
     val english = Texts(
@@ -782,6 +846,7 @@ object AllTexts {
         doneTotal = "Done total",
         bulkQuickCount = "Quick count:",
         moreAccounts = "More accounts:",
+        army = ArmyTexts(
         addAgent = "Add Agent",
         agentReady = "Ready",
         agentCreditLow = "Credit low",
@@ -836,5 +901,6 @@ object AllTexts {
         bulkModeOld = "Old way — all ready accounts",
         bulkSquadHint = "In a squad mode each task becomes a prompt written for that agent's role. The old way works exactly as before.",
         close = "Close"
+        )
     )
 }
