@@ -1537,6 +1537,48 @@ class LogicTest {
     }
 
     @Test
+    fun workspaceLastPageRestoresOwnServicePageOnly() {
+        val service = "https://muse.ai"
+        // Apna aakhri chat page wapas, switch ke baad wohi jagah.
+        assertEquals(
+            "https://muse.ai/chat/abc",
+            Logic.workspaceLastPage("https://muse.ai/chat/abc", service)
+        )
+        assertEquals(
+            "https://www.muse.ai/chat/abc",
+            Logic.workspaceLastPage("https://www.muse.ai/chat/abc", service)
+        )
+        // Login/auth page doosray host par kabhi restore nahi.
+        assertEquals(
+            service,
+            Logic.workspaceLastPage(
+                "https://accounts.google.com/signin", service
+            )
+        )
+        // Look-alike host bhi nahi, http bhi nahi, khaali bhi nahi.
+        assertEquals(
+            service,
+            Logic.workspaceLastPage("https://muse.ai.evil.com/x", service)
+        )
+        assertEquals(
+            service,
+            Logic.workspaceLastPage("http://muse.ai/chat/abc", service)
+        )
+        assertEquals(service, Logic.workspaceLastPage(null, service))
+        assertEquals(service, Logic.workspaceLastPage("  ", service))
+        // Yaad rakhnay ke qabil sirf apna https service page hai.
+        assertTrue(
+            Logic.isRememberablePage("https://muse.ai/chat/abc", service)
+        )
+        assertTrue(
+            !Logic.isRememberablePage(
+                "https://accounts.google.com/signin", service
+            )
+        )
+        assertTrue(!Logic.isRememberablePage(null, service))
+    }
+
+    @Test
     fun pendingPromptPicksFreshestPendingOnly() {
         val data = AppData(
             accounts = mutableListOf(account("a1"), account("a2")),

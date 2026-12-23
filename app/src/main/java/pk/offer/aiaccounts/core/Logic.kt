@@ -1399,6 +1399,38 @@ object Logic {
             ?: data.accounts.firstOrNull()
 
     /**
+     * The page to reopen for an account (v1.33): its own last page
+     * on the service itself, so switching Muse 1 -> Muse 2 -> back
+     * returns to the same chat instead of the service home. Only an
+     * https page on the service host (or its subdomain) is restored;
+     * a login/auth page on another host is never restored, and a
+     * missing or foreign saved page falls back to the service link.
+     * The saved page lives only on the phone, never in backup.
+     */
+    fun workspaceLastPage(savedUrl: String?, serviceUrl: String): String {
+        val saved = savedUrl?.trim().orEmpty()
+        if (!saved.startsWith("https://")) return serviceUrl
+        val savedHost = hostOf(saved) ?: return serviceUrl
+        val serviceHost = hostOf(serviceUrl) ?: return serviceUrl
+        val bareService = serviceHost.removePrefix("www.")
+        val bareSaved = savedHost.removePrefix("www.")
+        return if (bareSaved == bareService ||
+            bareSaved.endsWith("." + bareService)
+        ) {
+            saved
+        } else {
+            serviceUrl
+        }
+    }
+
+    /** True when a finished page is worth remembering for reopen. */
+    fun isRememberablePage(pageUrl: String?, serviceUrl: String): Boolean {
+        val page = pageUrl?.trim().orEmpty()
+        return page.startsWith("https://") &&
+            workspaceLastPage(page, serviceUrl) == page
+    }
+
+    /**
      * The freshest PENDING command for an account — the prompt the
      * workspace "copy pending" button copies. Newest created wins;
      * ties go to the most recently updated. Null when none is pending
