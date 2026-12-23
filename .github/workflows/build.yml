@@ -76,8 +76,10 @@ jobs:
           print(line)
           print(f"::notice title=Test summary::{line}")
           if not paths and os.path.exists("/tmp/gradle-test.log"):
-              tail = open("/tmp/gradle-test.log", encoding="utf-8",
-                          errors="replace").read().splitlines()[-40:]
+              lines = open("/tmp/gradle-test.log", encoding="utf-8",
+                           errors="replace").read().splitlines()
+              keep = [ln for ln in lines if ln.startswith(("e: ", "error:", "FAILURE", "What went wrong", "> ", "Caused by"))]
+              tail = (keep or lines[-40:])[:40]
               print("::error title=Gradle log tail::" + esc("\n".join(tail)[:3500]))
           PY
 
