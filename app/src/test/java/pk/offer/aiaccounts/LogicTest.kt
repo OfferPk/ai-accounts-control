@@ -194,6 +194,59 @@ class LogicTest {
     }
 
     @Test
+    fun urlNormalizationCutsSpaceAtBothEndsAndKeepsFullPath() {
+        // Chief, 2026-12-23: space at both ends is cut automatically and
+        // a full link with its path is accepted whole.
+        assertEquals(
+            "https://gemini.google.com/app",
+            Logic.normalizeUrl("  https://gemini.google.com/app  ")
+        )
+        assertEquals(
+            "https://gemini.google.com/u/1/app",
+            Logic.normalizeUrl("\t\n https://gemini.google.com/u/1/app \r\n")
+        )
+        // Invisible paste junk (non-breaking space, zero-width, BOM).
+        assertEquals(
+            "https://gemini.google.com/app",
+            Logic.normalizeUrl("\u00A0\u200Bhttps://gemini.google.com/app\uFEFF\u00A0")
+        )
+        // Bare host with a path, and query + fragment kept whole.
+        assertEquals(
+            "https://gemini.google.com/u/1/app",
+            Logic.normalizeUrl(" gemini.google.com/u/1/app ")
+        )
+        assertEquals(
+            "https://gemini.google.com/app?hl=ur#top",
+            Logic.normalizeUrl(" https://gemini.google.com/app?hl=ur#top ")
+        )
+        assertEquals("", Logic.normalizeUrl(" \u00A0\u200B "))
+    }
+
+    @Test
+    fun urlNormalizationStillRefusesUnsafeFullLinks() {
+        // Path acceptance must not weaken the old safety rules.
+        assertNull(Logic.normalizeUrl(" http://gemini.google.com/app "))
+        assertNull(Logic.normalizeUrl(" https://user:secret@gemini.google.com/app "))
+        assertNull(Logic.normalizeUrl("not a link"))
+        assertNull(Logic.normalizeUrl("https://gemini .google.com/app"))
+        assertNull(Logic.normalizeUrl("javascript:alert(1)"))
+        // A Gemini path on another website still warns as foreign.
+        val lookAlike = account("g9").apply {
+            service = "Gemini"
+            url = " https://gemini.google.com.evil-example.com/app "
+        }
+        assertTrue(Logic.isForeignPresetLink(lookAlike))
+        val real = account("g10").apply {
+            service = "Gemini"
+            url = " https://gemini.google.com/u/1/app "
+        }
+        assertFalse(Logic.isForeignPresetLink(real))
+        assertEquals(
+            "https://gemini.google.com/u/1/app", Logic.openUrlFor(real)
+        )
+    }
+
+    @Test
     fun openUrlForOneButtonFlow() {
         val withLink = account("a1")
         assertEquals("https://claude.ai", Logic.openUrlFor(withLink))

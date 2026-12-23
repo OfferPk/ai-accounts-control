@@ -54,6 +54,9 @@ so a new version installs over the old one and your data stays.
   ON but Closed until you log in yourself.
 - Add / edit / delete accounts. Services: Muse (first), Claude, Gemini, ChatGPT, Copilot,
   Perplexity, DeepSeek, Grok, Meta AI — or write your own service and link.
+- Service links: space at both ends is cut automatically when you paste,
+  and a full link with its path is kept whole, e.g.
+  https://gemini.google.com/u/1/app. Only https links are accepted.
 - Share out many tasks at once: write one task per line and share them
   with the Auto-Pick squad or hand-picked agents by role (each line
   becomes that agent's role prompt), or use the old way among all ready

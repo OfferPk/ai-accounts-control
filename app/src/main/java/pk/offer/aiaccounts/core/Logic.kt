@@ -700,14 +700,21 @@ object Logic {
 
     /**
      * Normalises a service link. Empty stays empty (account without a link is
-     * allowed; opening it then explains). Only http/https links are accepted,
+     * allowed; opening it then explains). A full link with its path is
+     * kept whole, e.g. https://gemini.google.com/u/1/app, query and
+     * fragment included. Only https links are accepted,
      * so a pasted "javascript:" or similar can never be opened by the app.
      * Returns null for an invalid link.
      */
     fun normalizeUrl(raw: String): String? {
-        val trimmed = raw.trim()
+        // Chief, 2026-12-23: pasting a link often brings empty space with
+        // it, so space at both ends is cut automatically. That includes
+        // the invisible paste junk a plain trim misses (non-breaking
+        // space, zero-width marks, byte-order mark). Junk INSIDE the
+        // link still refuses it: "not a link" must never slip through.
+        val trimmed = raw.trim { it.isLinkPasteJunk() }
         if (trimmed.isEmpty()) return ""
-        if (trimmed.any { it.isWhitespace() }) return null
+        if (trimmed.any { it.isLinkPasteJunk() }) return null
         val lower = trimmed.lowercase()
         val withScheme = when {
             lower.startsWith("https://") -> trimmed
@@ -737,6 +744,12 @@ object Logic {
         val fragment = uri.rawFragment?.let { "#$it" } ?: ""
         return "https://$host$portPart$path$query$fragment"
     }
+
+    /** Space and invisible marks that ride along when a link is pasted. */
+    private fun Char.isLinkPasteJunk(): Boolean =
+        isWhitespace() || this == '\u00A0' || this == '\u200B' ||
+            this == '\u200C' || this == '\u200D' || this == '\u2060' ||
+            this == '\uFEFF' || category == CharCategory.SPACE_SEPARATOR
 
     private fun isValidHost(host: String): Boolean {
         if (host.length !in 4..253 || !host.contains(".")) return false

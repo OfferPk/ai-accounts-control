@@ -40,6 +40,18 @@ class StoreTest {
     }
 
     @Test
+    fun importCutsSpaceAroundLinkAndKeepsFullPath() {
+        // Same link rule on import as in the form (Chief, 2026-12-23).
+        val data = sample()
+        data.accounts[1].url = "  https://gemini.google.com/u/1/app  "
+        val restored = Store.fromJson(Store.toJson(data, 9999L))
+        assertTrue(restored != null)
+        assertEquals(
+            "https://gemini.google.com/u/1/app", restored!!.accounts[1].url
+        )
+    }
+
+    @Test
     fun backupRoundTripKeepsEverythingIncludingUrdu() {
         val json = Store.toJson(sample(), 9999L)
         val restored = Store.fromJson(json)

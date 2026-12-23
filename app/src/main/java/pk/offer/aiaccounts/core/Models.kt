@@ -96,7 +96,7 @@ object Services {
         // and bulk-add all default to the first preset.
         ServicePreset("Muse", "https://muse.ai"),
         ServicePreset("Claude", "https://claude.ai"),
-        ServicePreset("Gemini", "https://gemini.google.com"),
+        ServicePreset("Gemini", "https://gemini.google.com/app"),
         ServicePreset("ChatGPT", "https://chatgpt.com"),
         ServicePreset("Copilot", "https://github.com/copilot"),
         ServicePreset("Perplexity", "https://www.perplexity.ai"),
