@@ -555,7 +555,7 @@ class WorkspaceActivity : Activity() {
                 WebViewFeature.SAFE_BROWSING_ENABLE
             )
         ) {
-            WebViewCompat.setSafeBrowsingEnabled(view, true)
+            view.settings.setSafeBrowsingEnabled(true)
         }
         view.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(
