@@ -11,8 +11,8 @@ android {
         applicationId = "pk.offer.aiaccounts"
         minSdk = 26
         targetSdk = 34
-        versionCode = 21
-        versionName = "1.21"
+        versionCode = 30
+        versionName = "1.30"
     }
 
     // One fixed signing key for every version, from v1.0 onward, so each new
@@ -58,8 +58,11 @@ android {
 }
 
 dependencies {
-    // Framework only at runtime: no AndroidX, no Compose, no network library.
-    // The app has no INTERNET permission; data never leaves the phone.
+    // One AndroidX library only: WebKit, for per-account WebView
+    // profiles in the Workspace (v1.30). No Compose, no network
+    // library of our own; pages load in the system WebView and the
+    // login stays only on this phone.
+    implementation("androidx.webkit:webkit:1.12.1")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
 }

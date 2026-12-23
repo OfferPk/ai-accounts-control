@@ -441,4 +441,22 @@ class StoreTest {
         assertEquals(ProjectKind.GENERAL, report.data.commands[0].project)
         assertEquals(ActivityKind.WORK, report.data.activity[0].kind)
     }
+    @Test
+    fun backupJsonHasNoLoginSecrets() {
+        // v1.30 Workspace logins live in WebView profiles on the
+        // phone only. The backup (same JSON as on-phone storage)
+        // must never carry a cookie, password, session or profile:
+        // schema unchanged, info and prompts only.
+        val json = Store.toJson(sample(), 9999L).lowercase()
+        for (word in listOf(
+            "cookie", "password", "session", "token", "profile"
+        )) {
+            assertFalse("backup must not contain " + word, json.contains(word))
+        }
+        assertTrue(json.contains("\"schema\": 1") || json.contains("\"schema\":1"))
+        // And it still round-trips exactly as before.
+        val restored = Store.fromJson(Store.toJson(sample(), 9999L))!!
+        assertEquals(2, restored.accounts.size)
+        assertEquals(2, restored.commands.size)
+    }
 }
