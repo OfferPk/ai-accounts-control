@@ -33,6 +33,17 @@ enum class ProjectKind { ISP, MUSIC, SCRAPER, GENERAL }
 /** What an activity line is about (v1.20); old lines read as [WORK]. */
 enum class ActivityKind { WORK, MISSION, HANDOFF, DONE, CREDIT }
 
+/**
+ * Per-account proxy kind (v1.32). Android's ProxyController is
+ * process-wide, so only the one open Workspace account's proxy is
+ * applied at a time; switching applies the next account's proxy (or
+ * clears it) before that page loads. There is deliberately NO proxy
+ * username/password field: AndroidX ProxyConfig has no such field,
+ * so an authenticated proxy cannot be used in this version, and a
+ * password is never stored anywhere in this app.
+ */
+enum class ProxyType { NONE, HTTP, SOCKS }
+
 data class Account(
     val id: String,
     var name: String,
@@ -53,7 +64,19 @@ data class Account(
     /** Army role (v1.20, additive); old accounts read as ISP. */
     var role: AgentRole = AgentRole.ISP,
     /** Main project (v1.20, additive); old accounts read as General. */
-    var project: ProjectKind = ProjectKind.GENERAL
+    var project: ProjectKind = ProjectKind.GENERAL,
+    /** Proxy for this account's Workspace page (v1.32, additive);
+     *  old accounts and old backups read as no proxy. Only the type,
+     *  host and port exist — never a proxy password. */
+    var proxyType: ProxyType = ProxyType.NONE,
+    var proxyHost: String = "",
+    var proxyPort: Int = 0,
+    /** Last proxy test on this phone (v1.32): when, ok or not, and
+     *  round-trip milliseconds (-1 = not measured). Phone copy only;
+     *  never written into a backup file. */
+    var proxyTestAt: Long = 0L,
+    var proxyTestOk: Boolean = false,
+    var proxyTestMs: Long = -1L
 )
 
 data class CommandItem(

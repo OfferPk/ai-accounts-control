@@ -34,6 +34,8 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import androidx.webkit.ProfileStore
+import androidx.webkit.ProxyConfig
+import androidx.webkit.ProxyController
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import pk.offer.aiaccounts.core.Account
@@ -63,6 +65,13 @@ import pk.offer.aiaccounts.core.Texts
  *   notice says to update Android System WebView from the Play
  *   Store, with a browser fallback. There is never a silent shared
  *   profile, because that would mix logins.
+ * - Proxy (v1.32): AndroidX ProxyController is process-wide, so
+ *   the one open account's proxy is applied (or cleared) and the
+ *   page loads only after the applied callback. Fail-closed: a
+ *   proxy that is invalid, unsupported or fails to apply blocks
+ *   the page; it never loads directly unless babar explicitly
+ *   chooses that on the warning screen. Downloads are stopped for
+ *   a proxy account because DownloadManager bypasses the proxy.
  */
 class WorkspaceActivity : Activity() {
 
@@ -80,6 +89,7 @@ class WorkspaceActivity : Activity() {
 
     private lateinit var root: LinearLayout
     private var railBox: LinearLayout? = null
+    private var proxyBanner: TextView? = null
     private var webHolder: LinearLayout? = null
     private var webView: WebView? = null
     private var currentAccountId: String? = null
@@ -87,6 +97,18 @@ class WorkspaceActivity : Activity() {
     /** Account whose foreign-link warning babar already accepted here. */
     private var foreignAcceptedId: String? = null
     private var destroyed = false
+    /**
+     * Bumped on every account load and on destroy. A proxy
+     * callback from an older tap sees a stale generation and does
+     * nothing, so a slow apply can never load the wrong account
+     * or load after the screen closed. This plus destroying the
+     * old WebView first guarantees one active WebView.
+     */
+    private var loadGeneration = 0
+    private val mainExecutor = java.util.concurrent.Executor { command ->
+        android.os.Handler(android.os.Looper.getMainLooper())
+            .post(command)
+    }
 
     private fun prefs() =
         getSharedPreferences("ai_accounts_control", Context.MODE_PRIVATE)
@@ -138,6 +160,11 @@ class WorkspaceActivity : Activity() {
 
     override fun onDestroy() {
         destroyed = true
+        loadGeneration++
+        // Leaving the Workspace clears the proxy override, so no
+        // later WebView in this process inherits this account's
+        // proxy. Nothing loads after this; the callback is empty.
+        clearProxyOverrideQuietly()
         // A pending file chooser must never be left hanging.
         fileCallback?.onReceiveValue(null)
         fileCallback = null
@@ -204,7 +231,10 @@ class WorkspaceActivity : Activity() {
             prefs().edit()
                 .putString(
                     "data",
-                    Store.toJson(data, System.currentTimeMillis(), pretty = false)
+                    Store.toJson(
+                        data, System.currentTimeMillis(), pretty = false,
+                        includeProxyTest = true
+                    )
                 )
                 .commit()
         } catch (e: Exception) {
@@ -323,6 +353,14 @@ class WorkspaceActivity : Activity() {
         })
         root.addView(strip)
 
+        // Proxy banner (v1.32): always says whether this page is
+        // direct, applying a proxy, through a proxy, or held back.
+        val banner = text(t.proxyBannerDirect, 13.5f, pal.text, bold = true)
+        banner.setPadding(dp(12), dp(8), dp(12), dp(8))
+        banner.setBackgroundColor(pal.chipBg)
+        proxyBanner = banner
+        root.addView(banner)
+
         val controls = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(pal.card)
@@ -330,7 +368,20 @@ class WorkspaceActivity : Activity() {
         }
         controls.addView(controlRow(
             button(t.workspaceBack) { onBackPressed() },
-            button(t.workspaceReload) { webView?.reload() },
+            button(t.workspaceReload) {
+                val view = webView
+                if (view != null) {
+                    view.reload()
+                } else {
+                    // Blocked or still applying: reload retries the
+                    // whole fail-closed flow for this account.
+                    val account = currentAccount()
+                    val url = account?.let { Logic.openUrlFor(it) }
+                    if (account != null && url != null) {
+                        loadAccount(account, url)
+                    }
+                }
+            },
             button(t.workspaceCopyPending) { copyPendingPrompt() }
         ))
         val second = controlRow(
@@ -465,23 +516,223 @@ class WorkspaceActivity : Activity() {
         loadAccount(account, url)
     }
 
+    private fun setProxyBanner(message: String, color: Int) {
+        proxyBanner?.text = message
+        proxyBanner?.setTextColor(color)
+    }
+
+    private fun proxySupported(): Boolean =
+        WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)
+
+    private fun clearProxyOverrideQuietly() {
+        if (!proxySupported()) return
+        try {
+            ProxyController.getInstance()
+                .clearProxyOverride(mainExecutor) { }
+        } catch (e: Exception) {
+            // Nothing loads after leaving; a failed clear here
+            // cannot leak a page, and the next open clears first.
+        }
+    }
+
     private fun loadAccount(account: Account, url: String) {
         if (destroyed) return
+        val generation = ++loadGeneration
         currentAccountId = account.id
         prefs().edit()
             .putString("last_workspace_account", account.id)
             .apply()
         refreshRail()
+        // One active WebView: the old page is gone before any
+        // proxy change, so it can never load under the new proxy.
+        destroyWebView()
 
         if (!WebViewFeature.isFeatureSupported(
                 WebViewFeature.MULTI_PROFILE
             )
         ) {
+            setProxyBanner(t.proxyBannerBlocked, pal.red)
             showOldWebViewNotice(account, url)
             return
         }
 
+        when (Logic.proxyDecision(account, proxySupported())) {
+            Logic.ProxyDecision.BLOCK_INVALID -> {
+                setProxyBanner(t.proxyBannerBlocked, pal.red)
+                showProxyBlocked(
+                    account, url, t.proxyBlockedInvalid,
+                    canOpenWithout = true
+                )
+            }
+            Logic.ProxyDecision.BLOCK_UNSUPPORTED -> {
+                setProxyBanner(t.proxyBannerBlocked, pal.red)
+                showProxyBlocked(
+                    account, url, t.proxyBlockedUnsupported,
+                    canOpenWithout = true
+                )
+            }
+            Logic.ProxyDecision.APPLY_THEN_LOAD -> {
+                val setting = Logic.proxySettingOf(account)
+                if (setting == null) {
+                    // Defensive: decision said apply, setting gone.
+                    setProxyBanner(t.proxyBannerBlocked, pal.red)
+                    showProxyBlocked(
+                        account, url, t.proxyBlockedInvalid,
+                        canOpenWithout = true
+                    )
+                    return
+                }
+                setProxyBanner(
+                    t.proxyBannerApplying + " " +
+                        Logic.proxyDisplay(setting),
+                    pal.amber
+                )
+                showApplyingPlaceholder(setting)
+                try {
+                    val config = ProxyConfig.Builder()
+                        .removeImplicitRules()
+                        .addProxyRule(Logic.proxyRule(setting))
+                        .build()
+                    ProxyController.getInstance().setProxyOverride(
+                        config, mainExecutor
+                    ) {
+                        // Load only now, after the proxy is live,
+                        // and only if this tap is still the latest.
+                        if (destroyed || generation != loadGeneration) {
+                            return@setProxyOverride
+                        }
+                        setProxyBanner(
+                            t.proxyBannerActive + " " +
+                                Logic.proxyDisplay(setting),
+                            pal.green
+                        )
+                        createAndLoad(account, url)
+                    }
+                } catch (e: Exception) {
+                    if (generation == loadGeneration && !destroyed) {
+                        setProxyBanner(t.proxyBannerBlocked, pal.red)
+                        showProxyBlocked(
+                            account, url, t.proxyBlockedApplyFailed,
+                            canOpenWithout = true
+                        )
+                    }
+                }
+            }
+            Logic.ProxyDecision.LOAD_DIRECT ->
+                clearProxyThenLoad(account, url, generation)
+        }
+    }
+
+    /**
+     * Direct load, but only after any previous account's proxy
+     * override is cleared and the clear callback has run. If the
+     * clear fails, the page is held back rather than risk opening
+     * this account through the previous account's proxy.
+     */
+    private fun clearProxyThenLoad(
+        account: Account, url: String, generation: Int
+    ) {
+        if (!proxySupported()) {
+            // No override can be active if the feature is absent.
+            setProxyBanner(t.proxyBannerDirect, pal.text)
+            createAndLoad(account, url)
+            return
+        }
+        setProxyBanner(t.proxyBannerDirect, pal.text)
+        try {
+            ProxyController.getInstance()
+                .clearProxyOverride(mainExecutor) {
+                    if (destroyed || generation != loadGeneration) {
+                        return@clearProxyOverride
+                    }
+                    createAndLoad(account, url)
+                }
+        } catch (e: Exception) {
+            if (generation == loadGeneration && !destroyed) {
+                setProxyBanner(t.proxyBannerBlocked, pal.red)
+                showProxyBlocked(
+                    account, url, t.proxyBlockedClearFailed,
+                    canOpenWithout = false
+                )
+            }
+        }
+    }
+
+    /** Babar's explicit one-time choice: open without the proxy. */
+    private fun confirmOpenWithoutProxy(account: Account, url: String) {
+        dialogBuilder()
+            .setTitle(t.proxyOpenWithoutTitle)
+            .setMessage(t.proxyOpenWithoutBody)
+            .setPositiveButton(t.proxyOpenWithout) { _, _ ->
+                val generation = ++loadGeneration
+                destroyWebView()
+                clearProxyThenLoad(account, url, generation)
+            }
+            .setNegativeButton(t.cancel, null)
+            .show()
+    }
+
+    private fun showApplyingPlaceholder(setting: Logic.ProxySetting) {
+        val holder = webHolder ?: return
+        holder.removeAllViews()
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(24), dp(20), dp(20))
+        }
+        box.addView(
+            text(
+                t.proxyBannerApplying + " " +
+                    Logic.proxyDisplay(setting),
+                15f, pal.amber, bold = true
+            )
+        )
+        holder.addView(box)
+    }
+
+    /**
+     * Fail-closed screen: the page did not load. Babar chooses —
+     * retry, fix the setting in Edit, explicitly open without the
+     * proxy (where that is offered), or close. Nothing here loads
+     * a page by itself.
+     */
+    private fun showProxyBlocked(
+        account: Account, url: String, body: String,
+        canOpenWithout: Boolean
+    ) {
         destroyWebView()
+        val holder = webHolder ?: return
+        holder.removeAllViews()
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(24), dp(20), dp(20))
+        }
+        box.addView(text(t.proxyBlockedTitle, 18f, pal.red, bold = true))
+        box.addView(text(body, 15f, pal.text))
+        val retry = button(t.proxyRetry, primary = true) {
+            loadAccount(account, url)
+        }
+        (retry.layoutParams as LinearLayout.LayoutParams).topMargin = dp(16)
+        box.addView(retry)
+        val fix = button(t.proxyFixSetting) { finish() }
+        (fix.layoutParams as LinearLayout.LayoutParams).topMargin = dp(8)
+        box.addView(fix)
+        if (canOpenWithout) {
+            val without = button(t.proxyOpenWithout, danger = true) {
+                confirmOpenWithoutProxy(account, url)
+            }
+            (without.layoutParams as LinearLayout.LayoutParams).topMargin =
+                dp(8)
+            box.addView(without)
+        }
+        val close = button(t.close) { finish() }
+        (close.layoutParams as LinearLayout.LayoutParams).topMargin = dp(8)
+        box.addView(close)
+        holder.addView(box)
+    }
+
+    /** Creates the one WebView and loads, proxy state already set. */
+    private fun createAndLoad(account: Account, url: String) {
+        if (destroyed) return
         val view = try {
             WebView(this)
         } catch (e: Exception) {
@@ -663,7 +914,23 @@ class WorkspaceActivity : Activity() {
         (update.layoutParams as LinearLayout.LayoutParams).topMargin = dp(16)
         box.addView(update)
         val browser = button(t.workspaceOpenBrowser) {
-            openExternal(url)
+            // Even on the old-WebView fallback, a proxy account
+            // gets the browser warning first, never a silent
+            // direct open.
+            if (account.proxyType !=
+                pk.offer.aiaccounts.core.ProxyType.NONE
+            ) {
+                dialogBuilder()
+                    .setTitle(t.proxyBrowserWarnTitle)
+                    .setMessage(t.proxyBrowserWarnBody)
+                    .setPositiveButton(t.workspaceOpenBrowser) { _, _ ->
+                        openExternal(url)
+                    }
+                    .setNegativeButton(t.cancel, null)
+                    .show()
+            } else {
+                openExternal(url)
+            }
         }
         (browser.layoutParams as LinearLayout.LayoutParams).topMargin = dp(8)
         box.addView(browser)
@@ -702,6 +969,21 @@ class WorkspaceActivity : Activity() {
         } ?: account?.let { Logic.openUrlFor(it) }
         if (url == null) {
             toast(t.noLink)
+            return
+        }
+        // The browser does not use this account's proxy; say so
+        // before handing the page over, never silently.
+        if (account != null && account.proxyType !=
+            pk.offer.aiaccounts.core.ProxyType.NONE
+        ) {
+            dialogBuilder()
+                .setTitle(t.proxyBrowserWarnTitle)
+                .setMessage(t.proxyBrowserWarnBody)
+                .setPositiveButton(t.workspaceOpenBrowser) { _, _ ->
+                    openExternal(url)
+                }
+                .setNegativeButton(t.cancel, null)
+                .show()
             return
         }
         openExternal(url)
@@ -772,6 +1054,16 @@ class WorkspaceActivity : Activity() {
         url: String?, userAgent: String?,
         contentDisposition: String?, mimeType: String?
     ) {
+        // DownloadManager does not go through the WebView proxy,
+        // so a proxy account's download would leak direct. Stop it
+        // plainly instead (fail-closed, like the page itself).
+        val account = currentAccount()
+        if (account != null && account.proxyType !=
+            pk.offer.aiaccounts.core.ProxyType.NONE
+        ) {
+            toast(t.proxyDownloadBlocked)
+            return
+        }
         val name = url?.let {
             Logic.downloadFileName(it, contentDisposition, mimeType)
         }

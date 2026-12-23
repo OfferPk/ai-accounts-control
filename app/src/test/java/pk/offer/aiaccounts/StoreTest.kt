@@ -14,6 +14,7 @@ import pk.offer.aiaccounts.core.CommandItem
 import pk.offer.aiaccounts.core.CommandStatus
 import pk.offer.aiaccounts.core.Logic
 import pk.offer.aiaccounts.core.ProjectKind
+import pk.offer.aiaccounts.core.ProxyType
 import pk.offer.aiaccounts.core.Store
 
 class StoreTest {
@@ -458,5 +459,80 @@ class StoreTest {
         val restored = Store.fromJson(Store.toJson(sample(), 9999L))!!
         assertEquals(2, restored.accounts.size)
         assertEquals(2, restored.commands.size)
+    }
+
+    @Test
+    fun backupCarriesProxyTypeHostPortOnlyNeverPasswordOrTest() {
+        val data = sample()
+        data.accounts[0].proxyType = ProxyType.SOCKS
+        data.accounts[0].proxyHost = "proxy.example.com"
+        data.accounts[0].proxyPort = 1080
+        data.accounts[0].proxyTestAt = 123456L
+        data.accounts[0].proxyTestOk = true
+        data.accounts[0].proxyTestMs = 42L
+        val backup = Store.toJson(data, 9999L)
+        assertTrue(backup.contains("\"proxyType\": \"SOCKS\""))
+        assertTrue(backup.contains("proxy.example.com"))
+        assertFalse(backup.lowercase().contains("password"))
+        // The test result stays on the phone, out of the backup.
+        assertFalse(backup.contains("proxyTestAt"))
+        val restored = Store.fromJson(backup)!!
+        assertEquals(ProxyType.SOCKS, restored.accounts[0].proxyType)
+        assertEquals("proxy.example.com", restored.accounts[0].proxyHost)
+        assertEquals(1080, restored.accounts[0].proxyPort)
+        assertEquals(0L, restored.accounts[0].proxyTestAt)
+        assertEquals(ProxyType.NONE, restored.accounts[1].proxyType)
+        // The phone copy does keep the test result and time.
+        val phone = Store.toJson(
+            data, 9999L, pretty = false, includeProxyTest = true
+        )
+        val phoneRestored = Store.fromJson(phone)!!
+        assertEquals(123456L, phoneRestored.accounts[0].proxyTestAt)
+        assertTrue(phoneRestored.accounts[0].proxyTestOk)
+        assertEquals(42L, phoneRestored.accounts[0].proxyTestMs)
+    }
+
+    @Test
+    fun importDropsInvalidProxyButKeepsAccountAndCountsIt() {
+        val json = """
+            {"app":"ai-accounts-control","schema":1,"exportedAt":1,
+             "accounts":[
+              {"id":"a1","name":"Claude 1","service":"Claude",
+               "url":"https://claude.ai","proxyType":"HTTP",
+               "proxyHost":"user:secret@bad.example.com",
+               "proxyPort":8080,"proxyPassword":"never-read"},
+              {"id":"a2","name":"Claude 2","service":"Claude",
+               "url":"https://claude.ai","proxyType":"SOCKS",
+               "proxyHost":"1.2.3.4","proxyPort":70000},
+              {"id":"a3","name":"Claude 3","service":"Claude",
+               "url":"https://claude.ai","proxyType":"WIREGUARD",
+               "proxyHost":"1.2.3.4","proxyPort":1080},
+              {"id":"a4","name":"Claude 4","service":"Claude",
+               "url":"https://claude.ai","proxyType":"HTTP",
+               "proxyHost":"proxy.example.com","proxyPort":3128}
+             ],"commands":[],"activity":[]}
+        """.trimIndent()
+        val report = Store.parseReport(json)!!
+        // Zero deletion: every account survives; only bad proxies go.
+        assertEquals(4, report.data.accounts.size)
+        assertEquals(3, report.invalidProxies)
+        assertEquals(ProxyType.NONE, report.data.accounts[0].proxyType)
+        assertEquals("", report.data.accounts[0].proxyHost)
+        assertEquals(ProxyType.NONE, report.data.accounts[1].proxyType)
+        assertEquals(ProxyType.NONE, report.data.accounts[2].proxyType)
+        assertEquals(ProxyType.HTTP, report.data.accounts[3].proxyType)
+        assertEquals(3128, report.data.accounts[3].proxyPort)
+        // Re-exporting never resurrects a proxy password.
+        val again = Store.toJson(report.data, 2L)
+        assertFalse(again.contains("never-read"))
+        assertFalse(again.lowercase().contains("password"))
+    }
+
+    @Test
+    fun oldBackupWithoutProxyFieldsReadsAsNoProxy() {
+        val restored = Store.fromJson(Store.toJson(sample(), 1L))!!
+        assertTrue(
+            restored.accounts.all { it.proxyType == ProxyType.NONE }
+        )
     }
 }

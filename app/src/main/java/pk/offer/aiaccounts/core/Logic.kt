@@ -1351,7 +1351,12 @@ object Logic {
 
     // ---------- workspace (v1.30) ----------
 
-    /** Settings "Check for Updates" opens the latest GitHub release page. */
+    /**
+     * Settings "Check for Updates" fallback: the latest GitHub release
+     * page in the browser. Since v1.31 the same button first checks,
+     * downloads and installs inside the app; this page stays as the
+     * secondary way if anything fails.
+     */
     const val UPDATE_URL =
         "https://github.com/OfferPk/ai-accounts-control/releases/latest"
 
@@ -1514,6 +1519,572 @@ object Logic {
                 ".spreadsheetml.sheet" -> "xlsx"
             else -> null
         }
+
+    // ---------- per-account proxy (v1.32) ----------
+    // AndroidX ProxyController is process-wide: every WebView in the
+    // app shares one proxy. The Workspace keeps exactly one active
+    // WebView, applies the open account's proxy (or clears it) and
+    // loads the page only after the applied callback. Fail-closed:
+    // when a proxy is set but cannot be applied, the page must never
+    // load directly behind babar's back — he chooses what happens.
+    // ProxyConfig has no username/password field, so an
+    // authenticated proxy cannot be used in this version and no
+    // proxy password is ever asked for or stored.
+
+    /** One checked proxy setting; [ProxyType.NONE] means direct. */
+    data class ProxySetting(
+        val type: ProxyType,
+        val host: String,
+        val port: Int
+    ) {
+        val isProxy: Boolean get() = type != ProxyType.NONE
+    }
+
+    /** Why a written proxy was refused, told plainly in the form. */
+    enum class ProxyProblem { HOST_EMPTY, HOST_INVALID, PORT_INVALID }
+
+    data class ProxyCheck(
+        val setting: ProxySetting?,
+        val problem: ProxyProblem?
+    )
+
+    fun proxyTypeFromName(raw: String?): ProxyType =
+        try {
+            ProxyType.valueOf((raw ?: "").trim().uppercase())
+        } catch (e: Exception) {
+            ProxyType.NONE
+        }
+
+    /**
+     * Checks a proxy exactly as written in the form or a backup.
+     * No proxy is always fine. A proxy needs a real host (hostname,
+     * IPv4 or IPv6) and a port in 1..65535. A scheme, a path or a
+     * user:password@ part is refused, so a password can never ride
+     * into storage inside the host text.
+     */
+    fun validateProxy(
+        type: ProxyType, hostRaw: String, portRaw: String
+    ): ProxyCheck {
+        if (type == ProxyType.NONE) {
+            return ProxyCheck(ProxySetting(ProxyType.NONE, "", 0), null)
+        }
+        val hostText = hostRaw.trim { it.isLinkPasteJunk() }
+        if (hostText.isEmpty()) {
+            return ProxyCheck(null, ProxyProblem.HOST_EMPTY)
+        }
+        val host = normalizeProxyHost(hostText)
+            ?: return ProxyCheck(null, ProxyProblem.HOST_INVALID)
+        val portText = portRaw.trim { it.isLinkPasteJunk() }
+        if (portText.isEmpty() || portText.length > 5 ||
+            !portText.all { it.isDigit() }
+        ) {
+            return ProxyCheck(null, ProxyProblem.PORT_INVALID)
+        }
+        val port = portText.toIntOrNull()
+        if (port == null || port !in 1..65535) {
+            return ProxyCheck(null, ProxyProblem.PORT_INVALID)
+        }
+        return ProxyCheck(ProxySetting(type, host, port), null)
+    }
+
+    /**
+     * A clean proxy host, or null. Hostnames are lowercased, one
+     * trailing dot is cut, IPv6 brackets are removed (the rule adds
+     * them back). Underscores, spaces and empty labels are refused.
+     */
+    fun normalizeProxyHost(raw: String): String? {
+        var host = raw.trim { it.isLinkPasteJunk() }.lowercase()
+        if (host.isEmpty() || host.length > 253) return null
+        if (host.any { it.isLinkPasteJunk() }) return null
+        if (host.contains("://") || host.contains("/") ||
+            host.contains("@") || host.contains("?") ||
+            host.contains("#")
+        ) {
+            return null
+        }
+        if (host.startsWith("[") && host.endsWith("]")) {
+            host = host.substring(1, host.length - 1)
+        }
+        if (host.contains(":")) {
+            return if (isValidIpv6(host)) host else null
+        }
+        host = host.removeSuffix(".")
+        if (host.isEmpty() || host.length > 253) return null
+        val labels = host.split(".")
+        if (labels.any { it.isEmpty() || it.length > 63 }) return null
+        if (labels.any { label ->
+                label.startsWith("-") || label.endsWith("-") ||
+                    !label.all { it.isLetterOrDigit() || it == '-' }
+            }
+        ) {
+            return null
+        }
+        // Four number labels must be a real IPv4 address, so
+        // 999.1.1.1 is refused instead of being treated as a name.
+        if (labels.size == 4 && labels.all { l -> l.all { it.isDigit() } }) {
+            val ok = labels.all { label ->
+                val value = label.toIntOrNull()
+                value != null && value in 0..255 &&
+                    !(label.length > 1 && label.startsWith("0"))
+            }
+            return if (ok) host else null
+        }
+        return host
+    }
+
+    private fun isValidIpv6(host: String): Boolean {
+        if (host.count { it == ':' } < 2) return false
+        if (host.contains(":::")) return false
+        val halves = host.split("::")
+        if (halves.size > 2) return false
+        fun groups(part: String): List<String> =
+            if (part.isEmpty()) emptyList() else part.split(":")
+        val all = groups(halves[0]) +
+            (if (halves.size == 2) groups(halves[1]) else emptyList())
+        if (halves.size == 1 && all.size != 8) return false
+        if (halves.size == 2 && all.size > 7) return false
+        return all.all { group ->
+            group.length in 1..4 &&
+                group.all { ch ->
+                    ch.isDigit() || ch in 'a'..'f'
+                }
+        }
+    }
+
+    /** The account's checked proxy, or null for direct/invalid. */
+    fun proxySettingOf(account: Account): ProxySetting? {
+        if (account.proxyType == ProxyType.NONE) return null
+        val check = validateProxy(
+            account.proxyType, account.proxyHost,
+            account.proxyPort.toString()
+        )
+        return check.setting?.takeIf { it.isProxy }
+    }
+
+    /** True when a proxy is written but no longer passes checks. */
+    fun proxySettingInvalid(account: Account): Boolean =
+        account.proxyType != ProxyType.NONE &&
+            proxySettingOf(account) == null
+
+    /** The exact rule handed to ProxyConfig, e.g. socks://1.2.3.4:1080. */
+    fun proxyRule(setting: ProxySetting): String {
+        val scheme = when (setting.type) {
+            ProxyType.HTTP -> "http"
+            ProxyType.SOCKS -> "socks"
+            ProxyType.NONE -> return ""
+        }
+        val host = if (setting.host.contains(":")) {
+            "[" + setting.host + "]"
+        } else {
+            setting.host
+        }
+        return scheme + "://" + host + ":" + setting.port
+    }
+
+    /** Short display for cards and the banner, e.g. HTTP 1.2.3.4:8080. */
+    fun proxyDisplay(setting: ProxySetting): String {
+        val host = if (setting.host.contains(":")) {
+            "[" + setting.host + "]"
+        } else {
+            setting.host
+        }
+        return setting.type.name + " " + host + ":" + setting.port
+    }
+
+    /**
+     * What opening an account may do about its proxy. This is the
+     * fail-closed rule in one tested place: a written proxy that is
+     * invalid or unsupported BLOCKS the load; it never quietly
+     * becomes a direct load. Only babar's explicit choice on the
+     * warning screen may open that one page without the proxy.
+     */
+    enum class ProxyDecision {
+        LOAD_DIRECT, APPLY_THEN_LOAD, BLOCK_INVALID, BLOCK_UNSUPPORTED
+    }
+
+    fun proxyDecision(
+        account: Account, proxyOverrideSupported: Boolean
+    ): ProxyDecision = when {
+        account.proxyType == ProxyType.NONE ->
+            ProxyDecision.LOAD_DIRECT
+        proxySettingInvalid(account) -> ProxyDecision.BLOCK_INVALID
+        !proxyOverrideSupported -> ProxyDecision.BLOCK_UNSUPPORTED
+        else -> ProxyDecision.APPLY_THEN_LOAD
+    }
+
+    /** Outcome of one socket proxy test. [millis] is round-trip. */
+    data class ProxyTestResult(
+        val ok: Boolean,
+        val millis: Long,
+        val authRequired: Boolean,
+        val unreachable: Boolean
+    )
+
+    /**
+     * Tests a proxy with our own socket: TCP connect, then for
+     * HTTP an OPTIONS request whose answer must be an HTTP status
+     * line (407 means it wants a password, which this version
+     * cannot give — said plainly, never faked as working), and for
+     * SOCKS a SOCKS5 greeting whose answer must accept no-auth.
+     * No account page, cookie or password is involved. Blocking:
+     * call from a worker thread. Pure JVM, unit-tested against a
+     * local server socket.
+     */
+    fun testProxySocket(
+        setting: ProxySetting, timeoutMs: Int = 5000
+    ): ProxyTestResult {
+        if (!setting.isProxy) {
+            return ProxyTestResult(false, -1L, false, true)
+        }
+        val started = System.nanoTime()
+        var socket: java.net.Socket? = null
+        return try {
+            val address = java.net.InetSocketAddress(
+                setting.host, setting.port
+            )
+            if (address.isUnresolved) {
+                return ProxyTestResult(false, -1L, false, true)
+            }
+            socket = java.net.Socket()
+            socket.connect(address, timeoutMs)
+            socket.soTimeout = timeoutMs
+            val out = socket.getOutputStream()
+            val input = socket.getInputStream()
+            val ok: Boolean
+            var auth = false
+            if (setting.type == ProxyType.SOCKS) {
+                // SOCKS5 greeting: version 5, one method, no-auth.
+                out.write(byteArrayOf(0x05, 0x01, 0x00))
+                out.flush()
+                val version = input.read()
+                val method = input.read()
+                auth = version == 0x05 && method != 0x00 && method != -1
+                ok = version == 0x05 && method == 0x00
+            } else {
+                out.write(
+                    ("OPTIONS * HTTP/1.0\r\n" +
+                        "Host: " + setting.host + "\r\n\r\n")
+                        .toByteArray(Charsets.US_ASCII)
+                )
+                out.flush()
+                val line = readSocketLine(input)
+                auth = line != null &&
+                    line.startsWith("HTTP/") &&
+                    line.split(" ").getOrNull(1) == "407"
+                ok = line != null && line.startsWith("HTTP/") && !auth
+            }
+            val millis =
+                (System.nanoTime() - started) / 1_000_000L
+            ProxyTestResult(ok, millis, auth, false)
+        } catch (e: Exception) {
+            ProxyTestResult(false, -1L, false, true)
+        } finally {
+            try {
+                socket?.close()
+            } catch (e: Exception) {
+                // Closing a test socket must never crash the test.
+            }
+        }
+    }
+
+    private fun readSocketLine(input: java.io.InputStream): String? {
+        val bytes = StringBuilder()
+        var count = 0
+        while (count < 512) {
+            val b = input.read()
+            if (b == -1) break
+            if (b == '\n'.code) break
+            if (b != '\r'.code) bytes.append(b.toChar())
+            count++
+        }
+        return if (bytes.isEmpty()) null else bytes.toString()
+    }
+
+    // ---------- in-app update (v1.31) ----------
+    // The update comes only from this app's own GitHub repository.
+    // Everything here is pure and unit-tested: release parsing, the
+    // version compare, the download/install checks and the
+    // single-flight state machine. MainActivity only does the
+    // network, file and installer work around it. A file that fails
+    // any check is never handed to the installer.
+
+    /** The one and only place the app asks for a newer version. */
+    const val UPDATE_API_URL =
+        "https://api.github.com/repos/OfferPk/ai-accounts-control/releases/latest"
+
+    /** Package the downloaded APK must carry, or it is refused. */
+    const val UPDATE_PACKAGE = "pk.offer.aiaccounts"
+
+    /** A release asset bigger than this is refused before download. */
+    const val MAX_UPDATE_APK_BYTES = 100L * 1024L * 1024L
+
+    /** One verified-shape release from the GitHub API. */
+    data class UpdateRelease(
+        val tag: String,
+        val versionName: String,
+        val assetName: String,
+        val downloadUrl: String,
+        val sizeBytes: Long,
+        val sha256: String
+    )
+
+    /** Why an update step stopped, told to babar in his language. */
+    enum class UpdateFailure {
+        NO_INTERNET, BAD_RELEASE, SIZE_MISMATCH, HASH_MISMATCH,
+        WRONG_PACKAGE, VERSION_NOT_NEWER, SIGNING_MISMATCH, GENERIC
+    }
+
+    /**
+     * Single-flight update state. While CHECKING, DOWNLOADING,
+     * VERIFYING or INSTALLING, taps that would start a second check,
+     * download or installer change nothing — one installer at a
+     * time, and never a second automatic installer after Installing
+     * (the Music Downloader lesson). Retry after a stopped install
+     * uses the same already-downloaded file.
+     */
+    enum class UpdateState {
+        IDLE, CHECKING, UPDATE_AVAILABLE, UP_TO_DATE, DOWNLOADING,
+        VERIFYING, READY_TO_INSTALL, NEED_PERMISSION, INSTALLING,
+        INSTALL_NOT_DONE, FAILED
+    }
+
+    enum class UpdateEvent {
+        CHECK_TAPPED, CHECK_FOUND_NEW, CHECK_UP_TO_DATE, CHECK_FAILED,
+        DOWNLOAD_TAPPED, DOWNLOAD_DONE, DOWNLOAD_CANCELLED,
+        DOWNLOAD_FAILED, VERIFY_OK, VERIFY_FAILED, INSTALL_TAPPED,
+        PERMISSION_MISSING, PERMISSION_GRANTED, RETURNED_NOT_INSTALLED,
+        RESET
+    }
+
+    /** Next state for [event]; an event that does not fit stays put. */
+    fun nextUpdateState(state: UpdateState, event: UpdateEvent): UpdateState =
+        when (state) {
+            UpdateState.IDLE -> when (event) {
+                UpdateEvent.CHECK_TAPPED -> UpdateState.CHECKING
+                else -> state
+            }
+            UpdateState.CHECKING -> when (event) {
+                UpdateEvent.CHECK_FOUND_NEW -> UpdateState.UPDATE_AVAILABLE
+                UpdateEvent.CHECK_UP_TO_DATE -> UpdateState.UP_TO_DATE
+                UpdateEvent.CHECK_FAILED -> UpdateState.FAILED
+                else -> state
+            }
+            UpdateState.UPDATE_AVAILABLE -> when (event) {
+                UpdateEvent.DOWNLOAD_TAPPED -> UpdateState.DOWNLOADING
+                UpdateEvent.CHECK_TAPPED -> UpdateState.CHECKING
+                UpdateEvent.RESET -> UpdateState.IDLE
+                else -> state
+            }
+            UpdateState.UP_TO_DATE -> when (event) {
+                UpdateEvent.CHECK_TAPPED -> UpdateState.CHECKING
+                UpdateEvent.RESET -> UpdateState.IDLE
+                else -> state
+            }
+            UpdateState.DOWNLOADING -> when (event) {
+                UpdateEvent.DOWNLOAD_DONE -> UpdateState.VERIFYING
+                // Cancel keeps the known release, so babar can start
+                // the download again without checking again.
+                UpdateEvent.DOWNLOAD_CANCELLED -> UpdateState.UPDATE_AVAILABLE
+                UpdateEvent.DOWNLOAD_FAILED -> UpdateState.FAILED
+                else -> state
+            }
+            UpdateState.VERIFYING -> when (event) {
+                UpdateEvent.VERIFY_OK -> UpdateState.READY_TO_INSTALL
+                UpdateEvent.VERIFY_FAILED -> UpdateState.FAILED
+                else -> state
+            }
+            UpdateState.READY_TO_INSTALL -> when (event) {
+                UpdateEvent.INSTALL_TAPPED -> UpdateState.INSTALLING
+                UpdateEvent.PERMISSION_MISSING -> UpdateState.NEED_PERMISSION
+                UpdateEvent.CHECK_TAPPED -> UpdateState.CHECKING
+                UpdateEvent.RESET -> UpdateState.IDLE
+                else -> state
+            }
+            UpdateState.NEED_PERMISSION -> when (event) {
+                // Back from the system setting with permission: the
+                // same verified file goes ahead, no new download.
+                UpdateEvent.PERMISSION_GRANTED -> UpdateState.READY_TO_INSTALL
+                UpdateEvent.RESET -> UpdateState.IDLE
+                else -> state
+            }
+            UpdateState.INSTALLING -> when (event) {
+                // Came back and the version did not rise: say so
+                // plainly and offer the same file again. Nothing
+                // here ever launches a second installer by itself.
+                UpdateEvent.RETURNED_NOT_INSTALLED ->
+                    UpdateState.INSTALL_NOT_DONE
+                else -> state
+            }
+            UpdateState.INSTALL_NOT_DONE -> when (event) {
+                UpdateEvent.INSTALL_TAPPED -> UpdateState.INSTALLING
+                UpdateEvent.PERMISSION_MISSING -> UpdateState.NEED_PERMISSION
+                UpdateEvent.CHECK_TAPPED -> UpdateState.CHECKING
+                UpdateEvent.RESET -> UpdateState.IDLE
+                else -> state
+            }
+            UpdateState.FAILED -> when (event) {
+                UpdateEvent.CHECK_TAPPED -> UpdateState.CHECKING
+                UpdateEvent.DOWNLOAD_TAPPED -> UpdateState.DOWNLOADING
+                UpdateEvent.RESET -> UpdateState.IDLE
+                else -> state
+            }
+        }
+
+    /** True while work is running and extra taps must do nothing. */
+    fun updateBusy(state: UpdateState): Boolean = when (state) {
+        UpdateState.CHECKING, UpdateState.DOWNLOADING,
+        UpdateState.VERIFYING, UpdateState.INSTALLING -> true
+        else -> false
+    }
+
+    /** The exact asset name a release of [versionName] must carry. */
+    fun updateAssetName(versionName: String): String =
+        "ai-accounts-control-v$versionName.apk"
+
+    /** The exact download link a release of [versionName] must carry. */
+    fun updateDownloadUrl(versionName: String): String =
+        "https://github.com/OfferPk/ai-accounts-control/releases/download/" +
+            "v$versionName/" + updateAssetName(versionName)
+
+    /**
+     * "1.31" -> [1, 31]; a leading v is allowed. Null for anything
+     * that is not two or three plain numbers, so a strange tag can
+     * never be treated as a version.
+     */
+    fun versionParts(version: String): List<Int>? {
+        val match = Regex("""v?(\d+)\.(\d+)(?:\.(\d+))?""")
+            .matchEntire(version.trim()) ?: return null
+        val parts = mutableListOf(
+            match.groupValues[1].toIntOrNull() ?: return null,
+            match.groupValues[2].toIntOrNull() ?: return null
+        )
+        if (match.groupValues[3].isNotEmpty()) {
+            parts.add(match.groupValues[3].toIntOrNull() ?: return null)
+        }
+        return parts
+    }
+
+    /**
+     * Negative/zero/positive like a compare, or null when either
+     * side is not a plain version. Missing parts count as zero, so
+     * 1.31 and 1.31.0 are the same version.
+     */
+    fun compareVersions(first: String, second: String): Int? {
+        val a = versionParts(first) ?: return null
+        val b = versionParts(second) ?: return null
+        for (i in 0 until maxOf(a.size, b.size)) {
+            val diff = a.getOrElse(i) { 0 } - b.getOrElse(i) { 0 }
+            if (diff != 0) return diff
+        }
+        return 0
+    }
+
+    /** True only when [latest] is a plain version above [current]. */
+    fun isNewerVersion(latest: String, current: String?): Boolean {
+        if (current.isNullOrBlank()) return false
+        return (compareVersions(latest, current) ?: 0) > 0
+    }
+
+    /**
+     * Parses the GitHub latest-release answer. Anything that is not
+     * exactly this app's own release shape is refused (null): a
+     * draft or pre-release, a tag that is not a plain version, no
+     * asset with the exact expected name, a download link that is
+     * not the exact expected link for that version, a missing or
+     * malformed SHA-256 digest, or a size outside sane bounds.
+     */
+    fun parseLatestRelease(json: String): UpdateRelease? {
+        val root = try {
+            org.json.JSONObject(json)
+        } catch (e: Exception) {
+            return null
+        }
+        if (root.optBoolean("draft", false)) return null
+        if (root.optBoolean("prerelease", false)) return null
+        val tag = root.optString("tag_name").trim()
+        val parts = versionParts(tag) ?: return null
+        if (!tag.startsWith("v")) return null
+        val versionName = parts.joinToString(".")
+        if (tag != "v$versionName") return null
+        val assets = root.optJSONArray("assets") ?: return null
+        val expectedName = updateAssetName(versionName)
+        for (i in 0 until assets.length()) {
+            val asset = assets.optJSONObject(i) ?: continue
+            if (asset.optString("name") != expectedName) continue
+            val url = asset.optString("browser_download_url").trim()
+            if (url != updateDownloadUrl(versionName)) return null
+            val size = asset.optLong("size", -1L)
+            if (size <= 0L || size > MAX_UPDATE_APK_BYTES) return null
+            val digest = asset.optString("digest").trim().lowercase()
+            if (!digest.startsWith("sha256:")) return null
+            val sha = digest.removePrefix("sha256:")
+            if (sha.length != 64 || !sha.all { it in '0'..'9' || it in 'a'..'f' }) {
+                return null
+            }
+            return UpdateRelease(tag, versionName, expectedName, url, size, sha)
+        }
+        return null
+    }
+
+    /**
+     * The download link redirects to GitHub's file host. Only https
+     * links on GitHub's own hosts may be followed; anything else
+     * stops the download instead of wandering to another server.
+     */
+    fun isAllowedUpdateRedirect(url: String): Boolean {
+        if (!url.startsWith("https://")) return false
+        val authority = url.removePrefix("https://")
+            .substringBefore('/').substringBefore('?')
+        if (authority.isEmpty() || authority.contains('@')) return false
+        val host = authority.substringBefore(':').lowercase()
+        return host == "github.com" ||
+            host == "objects.githubusercontent.com" ||
+            host == "release-assets.githubusercontent.com"
+    }
+
+    /** Size and SHA-256 of the downloaded file, exact or refused. */
+    fun checkDownloadedFile(
+        expectedSize: Long, actualSize: Long,
+        expectedSha256: String, actualSha256: String
+    ): UpdateFailure? = when {
+        actualSize != expectedSize -> UpdateFailure.SIZE_MISMATCH
+        !actualSha256.equals(expectedSha256, ignoreCase = true) ->
+            UpdateFailure.HASH_MISMATCH
+        else -> null
+    }
+
+    /**
+     * The downloaded APK itself: this app's package, a versionCode
+     * above the installed one, and the same signing certificate as
+     * the installed app. Any miss refuses the install.
+     */
+    fun checkArchiveApk(
+        packageName: String?, archiveVersionCode: Long,
+        installedVersionCode: Long, signingMatches: Boolean
+    ): UpdateFailure? = when {
+        packageName != UPDATE_PACKAGE -> UpdateFailure.WRONG_PACKAGE
+        archiveVersionCode <= installedVersionCode ->
+            UpdateFailure.VERSION_NOT_NEWER
+        !signingMatches -> UpdateFailure.SIGNING_MISMATCH
+        else -> null
+    }
+
+    /** Download progress percent, always inside 0..100. */
+    fun downloadPercent(downloadedBytes: Long, totalBytes: Long): Int {
+        if (totalBytes <= 0L) return 0
+        val percent = downloadedBytes * 100L / totalBytes
+        return percent.coerceIn(0L, 100L).toInt()
+    }
+
+    /** "1.1 MB" / "512 KB" / "900 B", same in both languages. */
+    fun formatUpdateSize(bytes: Long): String = when {
+        bytes >= 1024L * 1024L -> {
+            val tenths = (bytes * 10L + 512L * 1024L) / (1024L * 1024L)
+            "${tenths / 10}.${tenths % 10} MB"
+        }
+        bytes >= 1024L -> "${(bytes + 512L) / 1024L} KB"
+        else -> "$bytes B"
+    }
 
     // ---------- shape / one-hand helpers (v1.9) ----------
 

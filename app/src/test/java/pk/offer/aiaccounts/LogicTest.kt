@@ -16,6 +16,7 @@ import pk.offer.aiaccounts.core.CommandStatus
 import pk.offer.aiaccounts.core.Logic
 import pk.offer.aiaccounts.core.PaletteColors
 import pk.offer.aiaccounts.core.ProjectKind
+import pk.offer.aiaccounts.core.ProxyType
 import pk.offer.aiaccounts.core.Services
 
 class LogicTest {
@@ -1673,6 +1674,562 @@ class LogicTest {
             field.isAccessible = true
             assertTrue(field.name, (field.get(ur.workspace) as String).isNotBlank())
             assertTrue(field.name, (field.get(en.workspace) as String).isNotBlank())
+        }
+    }
+    // ---------- in-app update (v1.31) ----------
+
+    private fun releaseJson(
+        tag: String = "v1.31",
+        assetName: String = "ai-accounts-control-v1.31.apk",
+        url: String = "https://github.com/OfferPk/ai-accounts-control" +
+            "/releases/download/v1.31/ai-accounts-control-v1.31.apk",
+        size: Long = 1132779L,
+        digest: String? = "sha256:" + "a".repeat(64),
+        draft: Boolean = false,
+        prerelease: Boolean = false
+    ): String {
+        val digestField = if (digest == null) "" else
+            ""","digest":"$digest""""
+        return """{"tag_name":"$tag","draft":$draft,""" +
+            """"prerelease":$prerelease,"assets":[{"name":"$assetName",""" +
+            """"browser_download_url":"$url","size":$size$digestField}]}"""
+    }
+
+    @Test
+    fun parseLatestReleaseAcceptsOwnReleaseOnly() {
+        val release = Logic.parseLatestRelease(releaseJson())
+        assertEquals("v1.31", release?.tag)
+        assertEquals("1.31", release?.versionName)
+        assertEquals("ai-accounts-control-v1.31.apk", release?.assetName)
+        assertEquals(1132779L, release?.sizeBytes)
+        assertEquals("a".repeat(64), release?.sha256)
+        assertEquals(
+            "https://api.github.com/repos/OfferPk/" +
+                "ai-accounts-control/releases/latest",
+            Logic.UPDATE_API_URL
+        )
+        // A second, unrelated asset beside ours does not confuse it.
+        val withExtra = releaseJson().replace(
+            "\"assets\":[",
+            "\"assets\":[{\"name\":\"notes.txt\"," +
+                "\"browser_download_url\":\"https://example.com/n\"," +
+                "\"size\":10},"
+        )
+        assertEquals("1.31", Logic.parseLatestRelease(withExtra)?.versionName)
+    }
+
+    @Test
+    fun parseLatestReleaseRefusesForeignOrBroken() {
+        // Another server, another repo, another file name: refused.
+        assertNull(Logic.parseLatestRelease(releaseJson(
+            url = "https://example.com/ai-accounts-control-v1.31.apk"
+        )))
+        assertNull(Logic.parseLatestRelease(releaseJson(
+            url = "https://github.com/SomeoneElse/ai-accounts-control" +
+                "/releases/download/v1.31/ai-accounts-control-v1.31.apk"
+        )))
+        assertNull(Logic.parseLatestRelease(releaseJson(
+            assetName = "other-app-v1.31.apk"
+        )))
+        // Tag and asset version must agree.
+        assertNull(Logic.parseLatestRelease(releaseJson(tag = "v1.32")))
+        assertNull(Logic.parseLatestRelease(releaseJson(tag = "release-1")))
+        assertNull(Logic.parseLatestRelease(releaseJson(tag = "1.31")))
+        // Draft and pre-release never install.
+        assertNull(Logic.parseLatestRelease(releaseJson(draft = true)))
+        assertNull(Logic.parseLatestRelease(releaseJson(prerelease = true)))
+        // Digest must be present and a real SHA-256.
+        assertNull(Logic.parseLatestRelease(releaseJson(digest = null)))
+        assertNull(Logic.parseLatestRelease(releaseJson(
+            digest = "sha256:xyz"
+        )))
+        assertNull(Logic.parseLatestRelease(releaseJson(
+            digest = "md5:" + "a".repeat(32)
+        )))
+        // Size must be sane.
+        assertNull(Logic.parseLatestRelease(releaseJson(size = 0L)))
+        assertNull(Logic.parseLatestRelease(releaseJson(
+            size = Logic.MAX_UPDATE_APK_BYTES + 1
+        )))
+        // Broken answers are refused, never guessed.
+        assertNull(Logic.parseLatestRelease("not json"))
+        assertNull(Logic.parseLatestRelease("{}"))
+        assertNull(Logic.parseLatestRelease(""))
+    }
+
+    @Test
+    fun compareVersionsAndIsNewer() {
+        assertTrue((Logic.compareVersions("1.31", "1.30") ?: 0) > 0)
+        assertTrue((Logic.compareVersions("1.30", "1.31") ?: 0) < 0)
+        assertEquals(0, Logic.compareVersions("1.31", "1.31.0"))
+        assertEquals(0, Logic.compareVersions("v1.31", "1.31"))
+        assertTrue((Logic.compareVersions("2.0", "1.99") ?: 0) > 0)
+        assertNull(Logic.compareVersions("1.x", "1.30"))
+        assertNull(Logic.compareVersions("1.31", ""))
+        assertTrue(Logic.isNewerVersion("1.31", "1.30"))
+        assertFalse(Logic.isNewerVersion("1.30", "1.30"))
+        assertFalse(Logic.isNewerVersion("1.29", "1.30"))
+        assertFalse(Logic.isNewerVersion("1.31", null))
+        assertFalse(Logic.isNewerVersion("junk", "1.30"))
+    }
+
+    @Test
+    fun updateStateMachineSingleFlight() {
+        val s = Logic.UpdateState.values().toSet()
+        assertTrue(s.contains(Logic.UpdateState.INSTALLING))
+        fun next(
+            state: Logic.UpdateState, event: Logic.UpdateEvent
+        ) = Logic.nextUpdateState(state, event)
+        // Happy path, one step at a time.
+        var state = Logic.UpdateState.IDLE
+        state = next(state, Logic.UpdateEvent.CHECK_TAPPED)
+        assertEquals(Logic.UpdateState.CHECKING, state)
+        // Double-tap while checking: nothing starts twice.
+        assertEquals(state, next(state, Logic.UpdateEvent.CHECK_TAPPED))
+        assertEquals(state, next(state, Logic.UpdateEvent.DOWNLOAD_TAPPED))
+        assertEquals(state, next(state, Logic.UpdateEvent.INSTALL_TAPPED))
+        state = next(state, Logic.UpdateEvent.CHECK_FOUND_NEW)
+        assertEquals(Logic.UpdateState.UPDATE_AVAILABLE, state)
+        state = next(state, Logic.UpdateEvent.DOWNLOAD_TAPPED)
+        assertEquals(Logic.UpdateState.DOWNLOADING, state)
+        assertEquals(state, next(state, Logic.UpdateEvent.DOWNLOAD_TAPPED))
+        assertEquals(state, next(state, Logic.UpdateEvent.CHECK_TAPPED))
+        assertEquals(state, next(state, Logic.UpdateEvent.INSTALL_TAPPED))
+        state = next(state, Logic.UpdateEvent.DOWNLOAD_DONE)
+        assertEquals(Logic.UpdateState.VERIFYING, state)
+        assertEquals(state, next(state, Logic.UpdateEvent.INSTALL_TAPPED))
+        state = next(state, Logic.UpdateEvent.VERIFY_OK)
+        assertEquals(Logic.UpdateState.READY_TO_INSTALL, state)
+        state = next(state, Logic.UpdateEvent.INSTALL_TAPPED)
+        assertEquals(Logic.UpdateState.INSTALLING, state)
+        // Installing: a second installer can never start, by tap or
+        // by any other event except the plain return result.
+        for (event in Logic.UpdateEvent.values()) {
+            if (event == Logic.UpdateEvent.RETURNED_NOT_INSTALLED) continue
+            assertEquals(event.name, state, next(state, event))
+        }
+        state = next(state, Logic.UpdateEvent.RETURNED_NOT_INSTALLED)
+        assertEquals(Logic.UpdateState.INSTALL_NOT_DONE, state)
+        // Retry uses the same file: straight back to installing.
+        assertEquals(
+            Logic.UpdateState.INSTALLING,
+            next(state, Logic.UpdateEvent.INSTALL_TAPPED)
+        )
+        // Permission path: ready -> need permission -> ready again.
+        var perm = Logic.UpdateState.READY_TO_INSTALL
+        perm = next(perm, Logic.UpdateEvent.PERMISSION_MISSING)
+        assertEquals(Logic.UpdateState.NEED_PERMISSION, perm)
+        assertEquals(perm, next(perm, Logic.UpdateEvent.INSTALL_TAPPED))
+        perm = next(perm, Logic.UpdateEvent.PERMISSION_GRANTED)
+        assertEquals(Logic.UpdateState.READY_TO_INSTALL, perm)
+        // Cancel keeps the known release; failure can retry.
+        assertEquals(
+            Logic.UpdateState.UPDATE_AVAILABLE,
+            next(
+                Logic.UpdateState.DOWNLOADING,
+                Logic.UpdateEvent.DOWNLOAD_CANCELLED
+            )
+        )
+        assertEquals(
+            Logic.UpdateState.FAILED,
+            next(
+                Logic.UpdateState.DOWNLOADING,
+                Logic.UpdateEvent.DOWNLOAD_FAILED
+            )
+        )
+        assertEquals(
+            Logic.UpdateState.DOWNLOADING,
+            next(
+                Logic.UpdateState.FAILED,
+                Logic.UpdateEvent.DOWNLOAD_TAPPED
+            )
+        )
+        assertEquals(
+            Logic.UpdateState.CHECKING,
+            next(Logic.UpdateState.FAILED, Logic.UpdateEvent.CHECK_TAPPED)
+        )
+        assertEquals(
+            Logic.UpdateState.UP_TO_DATE,
+            next(
+                Logic.UpdateState.CHECKING,
+                Logic.UpdateEvent.CHECK_UP_TO_DATE
+            )
+        )
+        assertTrue(Logic.updateBusy(Logic.UpdateState.DOWNLOADING))
+        assertTrue(Logic.updateBusy(Logic.UpdateState.INSTALLING))
+        assertFalse(Logic.updateBusy(Logic.UpdateState.IDLE))
+        assertFalse(Logic.updateBusy(Logic.UpdateState.READY_TO_INSTALL))
+    }
+
+    @Test
+    fun updateRedirectAllowlist() {
+        assertTrue(Logic.isAllowedUpdateRedirect(
+            "https://github.com/OfferPk/ai-accounts-control/releases/" +
+                "download/v1.31/ai-accounts-control-v1.31.apk"
+        ))
+        assertTrue(Logic.isAllowedUpdateRedirect(
+            "https://release-assets.githubusercontent.com/github-" +
+                "production-release-asset/1/2?sig=abc"
+        ))
+        assertTrue(Logic.isAllowedUpdateRedirect(
+            "https://objects.githubusercontent.com/x"
+        ))
+        assertFalse(Logic.isAllowedUpdateRedirect(
+            "http://github.com/x"
+        ))
+        assertFalse(Logic.isAllowedUpdateRedirect(
+            "https://example.com/x.apk"
+        ))
+        assertFalse(Logic.isAllowedUpdateRedirect(
+            "https://github.com.example.com/x"
+        ))
+        assertFalse(Logic.isAllowedUpdateRedirect(
+            "https://user@github.com/x"
+        ))
+        assertFalse(Logic.isAllowedUpdateRedirect(""))
+    }
+
+    @Test
+    fun downloadedFileAndArchiveChecks() {
+        val sha = "b".repeat(64)
+        assertNull(Logic.checkDownloadedFile(100L, 100L, sha, sha))
+        assertNull(Logic.checkDownloadedFile(
+            100L, 100L, sha, sha.uppercase()
+        ))
+        assertEquals(
+            Logic.UpdateFailure.SIZE_MISMATCH,
+            Logic.checkDownloadedFile(100L, 99L, sha, sha)
+        )
+        assertEquals(
+            Logic.UpdateFailure.HASH_MISMATCH,
+            Logic.checkDownloadedFile(100L, 100L, sha, "c".repeat(64))
+        )
+        assertNull(Logic.checkArchiveApk(
+            "pk.offer.aiaccounts", 31L, 30L, true
+        ))
+        assertEquals(
+            Logic.UpdateFailure.WRONG_PACKAGE,
+            Logic.checkArchiveApk("pk.other.app", 31L, 30L, true)
+        )
+        assertEquals(
+            Logic.UpdateFailure.WRONG_PACKAGE,
+            Logic.checkArchiveApk(null, 31L, 30L, true)
+        )
+        assertEquals(
+            Logic.UpdateFailure.VERSION_NOT_NEWER,
+            Logic.checkArchiveApk("pk.offer.aiaccounts", 30L, 30L, true)
+        )
+        assertEquals(
+            Logic.UpdateFailure.VERSION_NOT_NEWER,
+            Logic.checkArchiveApk("pk.offer.aiaccounts", 29L, 30L, true)
+        )
+        assertEquals(
+            Logic.UpdateFailure.SIGNING_MISMATCH,
+            Logic.checkArchiveApk("pk.offer.aiaccounts", 31L, 30L, false)
+        )
+    }
+
+    @Test
+    fun downloadPercentAndFormatSize() {
+        assertEquals(0, Logic.downloadPercent(0L, 100L))
+        assertEquals(50, Logic.downloadPercent(50L, 100L))
+        assertEquals(100, Logic.downloadPercent(100L, 100L))
+        assertEquals(100, Logic.downloadPercent(150L, 100L))
+        assertEquals(0, Logic.downloadPercent(10L, 0L))
+        assertEquals("1.1 MB", Logic.formatUpdateSize(1132779L))
+        assertEquals("1.0 MB", Logic.formatUpdateSize(1024L * 1024L))
+        assertEquals("512 KB", Logic.formatUpdateSize(512L * 1024L))
+        assertEquals("900 B", Logic.formatUpdateSize(900L))
+    }
+
+    @Test
+    fun v131UpdateTextsExistInBothLanguages() {
+        val ur = AllTexts.urdu
+        val en = AllTexts.english
+        val pairs = listOf(
+            ur.updateUpToDate to en.updateUpToDate,
+            ur.updateAvailableTitle to en.updateAvailableTitle,
+            ur.updateInstallNotDone to en.updateInstallNotDone,
+            ur.updatePermissionBody to en.updatePermissionBody,
+            ur.updateErrorHash to en.updateErrorHash,
+            ur.checkForUpdatesBody to en.checkForUpdatesBody
+        )
+        for ((urduText, englishText) in pairs) {
+            assertTrue(urduText.isNotBlank())
+            assertTrue(englishText.isNotBlank())
+            assertTrue(urduText != englishText)
+        }
+        // Every update text exists in both languages, none blank.
+        // Its own class, like ArmyTexts, for the JVM argument limit.
+        val fields = ur.update.javaClass.declaredFields
+            .filter { it.type == String::class.java }
+        assertEquals(35, fields.size)
+        for (field in fields) {
+            field.isAccessible = true
+            assertTrue(field.name, (field.get(ur.update) as String).isNotBlank())
+            assertTrue(field.name, (field.get(en.update) as String).isNotBlank())
+        }
+    }
+
+    // ---------- per-account proxy (v1.32) ----------
+
+    @Test
+    fun proxyValidationAcceptsHostIpv4Ipv6AndCutsPasteSpace() {
+        val http = Logic.validateProxy(
+            ProxyType.HTTP, "  Proxy.Example.COM. ", " 8080 "
+        )
+        assertEquals(
+            Logic.ProxySetting(ProxyType.HTTP, "proxy.example.com", 8080),
+            http.setting
+        )
+        assertNull(http.problem)
+        assertEquals(
+            "1.2.3.4",
+            Logic.validateProxy(ProxyType.SOCKS, "1.2.3.4", "1080")
+                .setting?.host
+        )
+        assertEquals(
+            "2001:db8::1",
+            Logic.validateProxy(ProxyType.SOCKS, "[2001:DB8::1]", "1080")
+                .setting?.host
+        )
+        // No proxy is always fine, whatever the fields hold.
+        assertEquals(
+            ProxyType.NONE,
+            Logic.validateProxy(ProxyType.NONE, "junk", "junk")
+                .setting?.type
+        )
+    }
+
+    @Test
+    fun proxyValidationRefusesBadHostAndPortPlainly() {
+        assertEquals(
+            Logic.ProxyProblem.HOST_EMPTY,
+            Logic.validateProxy(ProxyType.HTTP, "  ", "8080").problem
+        )
+        for (bad in listOf(
+            "http://proxy.example.com", "proxy.example.com/path",
+            "user:secret@proxy.example.com", "proxy_example.com",
+            "-proxy.example.com", "proxy..example.com",
+            "999.1.1.1", "01.2.3.4", "2001:::1", "12345::1",
+            "proxy example.com"
+        )) {
+            assertEquals(
+                bad, Logic.ProxyProblem.HOST_INVALID,
+                Logic.validateProxy(ProxyType.HTTP, bad, "8080").problem
+            )
+        }
+        for (badPort in listOf("", "0", "65536", "-1", "80a", "999999")) {
+            assertEquals(
+                badPort, Logic.ProxyProblem.PORT_INVALID,
+                Logic.validateProxy(
+                    ProxyType.HTTP, "proxy.example.com", badPort
+                ).problem
+            )
+        }
+        assertEquals(
+            65535,
+            Logic.validateProxy(
+                ProxyType.HTTP, "proxy.example.com", "65535"
+            ).setting?.port
+        )
+    }
+
+    @Test
+    fun proxyRuleAndDisplayAreExact() {
+        assertEquals(
+            "http://proxy.example.com:8080",
+            Logic.proxyRule(
+                Logic.ProxySetting(ProxyType.HTTP, "proxy.example.com", 8080)
+            )
+        )
+        assertEquals(
+            "socks://[2001:db8::1]:1080",
+            Logic.proxyRule(
+                Logic.ProxySetting(ProxyType.SOCKS, "2001:db8::1", 1080)
+            )
+        )
+        assertEquals(
+            "SOCKS 1.2.3.4:1080",
+            Logic.proxyDisplay(
+                Logic.ProxySetting(ProxyType.SOCKS, "1.2.3.4", 1080)
+            )
+        )
+    }
+
+    @Test
+    fun proxyDecisionIsFailClosed() {
+        val direct = account("d1")
+        assertEquals(
+            Logic.ProxyDecision.LOAD_DIRECT,
+            Logic.proxyDecision(direct, proxyOverrideSupported = true)
+        )
+        assertEquals(
+            Logic.ProxyDecision.LOAD_DIRECT,
+            Logic.proxyDecision(direct, proxyOverrideSupported = false)
+        )
+        val proxied = account("p1").apply {
+            proxyType = ProxyType.HTTP
+            proxyHost = "proxy.example.com"
+            proxyPort = 8080
+        }
+        assertEquals(
+            Logic.ProxyDecision.APPLY_THEN_LOAD,
+            Logic.proxyDecision(proxied, proxyOverrideSupported = true)
+        )
+        // Unsupported never becomes a quiet direct load.
+        assertEquals(
+            Logic.ProxyDecision.BLOCK_UNSUPPORTED,
+            Logic.proxyDecision(proxied, proxyOverrideSupported = false)
+        )
+        val invalid = account("p2").apply {
+            proxyType = ProxyType.SOCKS
+            proxyHost = "bad host"
+            proxyPort = 1080
+        }
+        assertTrue(Logic.proxySettingInvalid(invalid))
+        assertEquals(
+            Logic.ProxyDecision.BLOCK_INVALID,
+            Logic.proxyDecision(invalid, proxyOverrideSupported = true)
+        )
+        assertEquals(
+            Logic.ProxyDecision.BLOCK_INVALID,
+            Logic.proxyDecision(invalid, proxyOverrideSupported = false)
+        )
+    }
+
+    /** One-shot local server answering [reply] to whatever arrives. */
+    private fun proxyTestAgainst(reply: ByteArray): Logic.ProxyTestResult {
+        val server = java.net.ServerSocket(0)
+        val thread = Thread {
+            try {
+                server.accept().use { socket ->
+                    socket.soTimeout = 3000
+                    val input = socket.getInputStream()
+                    val buffer = ByteArray(1024)
+                    input.read(buffer)
+                    socket.getOutputStream().write(reply)
+                    socket.getOutputStream().flush()
+                }
+            } catch (e: Exception) {
+                // Test server closing is not a failure.
+            }
+        }
+        thread.isDaemon = true
+        thread.start()
+        return try {
+            Logic.testProxySocket(
+                Logic.ProxySetting(
+                    ProxyType.HTTP, "127.0.0.1", server.localPort
+                ),
+                timeoutMs = 3000
+            )
+        } finally {
+            server.close()
+        }
+    }
+
+    @Test
+    fun proxySocketTestHttpOkAuthAndRefused() {
+        val ok = proxyTestAgainst(
+            "HTTP/1.0 200 OK\r\nContent-Length: 0\r\n\r\n"
+                .toByteArray(Charsets.US_ASCII)
+        )
+        assertTrue(ok.ok)
+        assertTrue(ok.millis >= 0L)
+        assertFalse(ok.authRequired)
+
+        val auth = proxyTestAgainst(
+            "HTTP/1.0 407 Proxy Authentication Required\r\n\r\n"
+                .toByteArray(Charsets.US_ASCII)
+        )
+        assertFalse(auth.ok)
+        assertTrue(auth.authRequired)
+
+        val garbage = proxyTestAgainst(
+            "hello\r\n".toByteArray(Charsets.US_ASCII)
+        )
+        assertFalse(garbage.ok)
+        assertFalse(garbage.authRequired)
+
+        // A closed port is unreachable, never reported working.
+        val closed = java.net.ServerSocket(0)
+        val port = closed.localPort
+        closed.close()
+        val refused = Logic.testProxySocket(
+            Logic.ProxySetting(ProxyType.HTTP, "127.0.0.1", port),
+            timeoutMs = 2000
+        )
+        assertFalse(refused.ok)
+        assertTrue(refused.unreachable)
+    }
+
+    @Test
+    fun proxySocketTestSocksGreeting() {
+        fun socksAgainst(reply: ByteArray): Logic.ProxyTestResult {
+            val server = java.net.ServerSocket(0)
+            val thread = Thread {
+                try {
+                    server.accept().use { socket ->
+                        socket.soTimeout = 3000
+                        val greeting = ByteArray(3)
+                        var read = 0
+                        while (read < 3) {
+                            val n = socket.getInputStream()
+                                .read(greeting, read, 3 - read)
+                            if (n == -1) break
+                            read += n
+                        }
+                        socket.getOutputStream().write(reply)
+                        socket.getOutputStream().flush()
+                    }
+                } catch (e: Exception) {
+                    // Test server closing is not a failure.
+                }
+            }
+            thread.isDaemon = true
+            thread.start()
+            return try {
+                Logic.testProxySocket(
+                    Logic.ProxySetting(
+                        ProxyType.SOCKS, "127.0.0.1", server.localPort
+                    ),
+                    timeoutMs = 3000
+                )
+            } finally {
+                server.close()
+            }
+        }
+        assertTrue(socksAgainst(byteArrayOf(0x05, 0x00)).ok)
+        val noMethod = socksAgainst(byteArrayOf(0x05, 0xFF.toByte()))
+        assertFalse(noMethod.ok)
+        assertTrue(noMethod.authRequired)
+    }
+
+    @Test
+    fun v132ProxyTextsExistInBothLanguages() {
+        val ur = AllTexts.urdu
+        val en = AllTexts.english
+        val pairs = listOf(
+            ur.proxyTitle to en.proxyTitle,
+            ur.proxyNote to en.proxyNote,
+            ur.proxyBlockedUnsupported to en.proxyBlockedUnsupported,
+            ur.proxyOpenWithoutBody to en.proxyOpenWithoutBody,
+            ur.proxyDownloadBlocked to en.proxyDownloadBlocked,
+            ur.proxyTestAuth to en.proxyTestAuth
+        )
+        for ((urduText, englishText) in pairs) {
+            assertTrue(urduText.isNotBlank())
+            assertTrue(englishText.isNotBlank())
+            assertTrue(urduText != englishText)
+        }
+        val fields = ur.proxy.javaClass.declaredFields
+            .filter { it.type == String::class.java }
+        assertEquals(42, fields.size)
+        for (field in fields) {
+            field.isAccessible = true
+            assertTrue(field.name, (field.get(ur.proxy) as String).isNotBlank())
+            assertTrue(field.name, (field.get(en.proxy) as String).isNotBlank())
         }
     }
 }

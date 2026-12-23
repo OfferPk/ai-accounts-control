@@ -7,6 +7,8 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.res.ColorStateList
+import android.content.pm.PackageInfo
+import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -14,6 +16,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.PersistableBundle
+import android.provider.Settings
 import android.text.Editable
 import android.text.InputType
 import android.text.TextUtils
@@ -28,6 +31,7 @@ import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.Spinner
 import android.widget.Switch
@@ -36,6 +40,10 @@ import android.widget.Toast
 import androidx.webkit.ProfileStore
 import androidx.webkit.WebViewFeature
 import java.io.File
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
+import java.security.MessageDigest
 import pk.offer.aiaccounts.core.Account
 import pk.offer.aiaccounts.core.ActivityKind
 import pk.offer.aiaccounts.core.AgentRole
@@ -47,6 +55,7 @@ import pk.offer.aiaccounts.core.CommandStatus
 import pk.offer.aiaccounts.core.Logic
 import pk.offer.aiaccounts.core.PaletteColors
 import pk.offer.aiaccounts.core.ProjectKind
+import pk.offer.aiaccounts.core.ProxyType
 import pk.offer.aiaccounts.core.Services
 import pk.offer.aiaccounts.core.Store
 import pk.offer.aiaccounts.core.Texts
@@ -57,13 +66,18 @@ import java.util.Locale
 /**
  * AI Accounts Control — one place for all of babar's AI accounts.
  *
- * No hosting and no server. Since v1.30 the app holds exactly one
- * permission, INTERNET, for the Workspace: each account logs in once
- * inside the app in its own WebView profile and the login stays only
- * on this phone. The app never reads, writes or backs up a password
- * or a session cookie; babar logs in and approves permission himself.
- * Opening a service in the phone browser/app works exactly as before.
- * Credit is a manual note; the app cannot read a website's quota.
+ * No hosting and no server. Since v1.30 the app holds INTERNET for
+ * the Workspace: each account logs in once inside the app in its own
+ * WebView profile and the login stays only on this phone. Since
+ * v1.31 it also holds REQUEST_INSTALL_PACKAGES for the in-app
+ * update: Settings checks this app's own GitHub release, downloads
+ * it inside the app, verifies size, SHA-256, package, versionCode
+ * and signing certificate, and only then hands it to the system
+ * installer over the old app. The app never reads, writes or backs
+ * up a password or a session cookie; babar logs in and approves
+ * permission himself. Opening a service in the phone browser/app
+ * works exactly as before. Credit is a manual note; the app cannot
+ * read a website's quota.
  */
 class MainActivity : Activity() {
 
@@ -132,6 +146,27 @@ class MainActivity : Activity() {
     /** Double-tap guard for launching the Workspace (memory only). */
     private var lastWorkspaceLaunchAtMs = 0L
 
+    // ---------- in-app update state (v1.31) ----------
+    // One state machine (Logic.nextUpdateState) guards every tap:
+    // while checking, downloading, verifying or installing, a second
+    // check, download or installer can never start.
+    private var updateState = Logic.UpdateState.IDLE
+    private var updateRelease: Logic.UpdateRelease? = null
+    private var updateFailure: Logic.UpdateFailure? = null
+    /** True when the last failure was in download, so retry resumes there. */
+    private var updateFailedInDownload = false
+    @Volatile private var updateDownloadedBytes = 0L
+    private var updateReadyVersionCode = 0L
+    private var updateReadyFileFound = false
+    @Volatile private var updateCancelRequested = false
+    @Volatile private var updateConnection: HttpURLConnection? = null
+    /** Set only while the system installer is on screen. */
+    private var updateInstallerLaunched = false
+    /** Set only while the install-permission setting is on screen. */
+    private var updateAwaitingPermission = false
+    private var updateStatusView: TextView? = null
+    private var updateProgressView: ProgressBar? = null
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         loadPrefs()
@@ -150,11 +185,18 @@ class MainActivity : Activity() {
         root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         setContentView(root)
         render()
+        handleUpdateOnStart()
     }
 
     override fun onResume() {
         super.onResume()
         if (!::root.isInitialized) return
+        // Back from the system installer or the install-permission
+        // setting: settle the update state first, plainly.
+        if (handleUpdateOnResume()) {
+            render(restoreKeyboard = true)
+            return
+        }
         // The Workspace (v1.30) writes the same shared data: last
         // opened, activity, logout state. Reload it here so this
         // screen shows the truth and never overwrites it on save.
@@ -248,7 +290,10 @@ class MainActivity : Activity() {
      * faster to write); only the backup file babar keeps is pretty.
      */
     private fun save(): Boolean {
-        val json = Store.toJson(data, System.currentTimeMillis(), pretty = false)
+        val json = Store.toJson(
+            data, System.currentTimeMillis(), pretty = false,
+            includeProxyTest = true
+        )
         val ok = try {
             prefs().edit()
                 .putString("data", json)
@@ -1544,6 +1589,47 @@ class MainActivity : Activity() {
             chip(Logic.projectLabel(account.project, urdu), pal.muted)
         )
         card.addView(armyRow)
+        // Proxy mark (v1.32): a proxy account is visible at a
+        // glance, with its last test result and time under it.
+        val proxySetting = Logic.proxySettingOf(account)
+        if (proxySetting != null) {
+            card.addView(spacer(6))
+            val proxyRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+            }
+            proxyRow.addView(
+                chip(
+                    t.proxyCardLabel + " " +
+                        Logic.proxyDisplay(proxySetting),
+                    pal.amber
+                ).apply {
+                    // A long proxy host wraps inside the card on a
+                    // 360px screen instead of pushing off the edge.
+                    maxLines = 2
+                    ellipsize = TextUtils.TruncateAt.END
+                    layoutParams = LinearLayout.LayoutParams(
+                        0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+                    )
+                }
+            )
+            card.addView(proxyRow)
+            card.addView(spacer(4))
+            card.addView(
+                text(
+                    proxyTestLine(account), 13.5f,
+                    if (account.proxyTestAt > 0L && account.proxyTestOk) {
+                        pal.green
+                    } else {
+                        pal.muted
+                    }
+                )
+            )
+        } else if (Logic.proxySettingInvalid(account)) {
+            card.addView(spacer(6))
+            card.addView(
+                text(t.proxyBlockedInvalid, 13.5f, pal.red)
+            )
+        }
         card.addView(spacer(6))
 
         val last = counts?.lastAt
@@ -1601,6 +1687,14 @@ class MainActivity : Activity() {
             button(t.workspaceTitle) { openWorkspace(account) },
             button(t.command) { showCommandDialog(account) }
         ))
+        if (proxySetting != null) {
+            card.addView(spacer(6))
+            card.addView(row(
+                button(t.proxyTest) {
+                    runProxyTest(account, proxySetting) { render() }
+                }
+            ))
+        }
         card.addView(spacer(6))
         card.addView(row(
             button(t.changeState) { showStateDialog(account) },
@@ -1622,6 +1716,55 @@ class MainActivity : Activity() {
             button(t.delete, danger = true) { confirmDeleteAccount(account) }
         ))
         return card
+    }
+
+    /** Accounts whose proxy test is running; a second tap does nothing. */
+    private val proxyTestingIds = mutableSetOf<String>()
+
+    /** Last proxy test in words for the card; honest when untested. */
+    private fun proxyTestLine(account: Account): String = when {
+        account.proxyTestAt <= 0L -> t.proxyTestNever
+        account.proxyTestOk -> t.proxyLastTest + " " +
+            formatTime(account.proxyTestAt) + " · " +
+            t.proxyTestOk + " " + account.proxyTestMs + " ms"
+        else -> t.proxyLastTest + " " +
+            formatTime(account.proxyTestAt) + " · " + t.proxyTestFailed
+    }
+
+    /**
+     * Runs one proxy socket test on a worker thread and stores the
+     * result and time on the account (phone copy only). Double-tap
+     * guard: while a test for this account runs, taps do nothing.
+     */
+    private fun runProxyTest(
+        account: Account, setting: Logic.ProxySetting,
+        onDone: (Logic.ProxyTestResult) -> Unit
+    ) {
+        if (!proxyTestingIds.add(account.id)) return
+        toast(t.proxyTesting)
+        Thread {
+            val result = Logic.testProxySocket(setting)
+            runOnUiThread {
+                proxyTestingIds.remove(account.id)
+                // The account may have been edited while testing;
+                // only store the result for the setting it tested.
+                if (Logic.proxySettingOf(account) == setting) {
+                    account.proxyTestAt = System.currentTimeMillis()
+                    account.proxyTestOk = result.ok
+                    account.proxyTestMs = result.millis
+                    save()
+                }
+                toast(
+                    when {
+                        result.ok -> t.proxyTestOk + " " +
+                            result.millis + " ms"
+                        result.authRequired -> t.proxyTestAuth
+                        else -> t.proxyTestFailed
+                    }
+                )
+                onDone(result)
+            }
+        }.start()
     }
 
     private fun openAccount(account: Account, showToast: Boolean = true): Boolean {
@@ -1984,6 +2127,114 @@ class MainActivity : Activity() {
         form.addView(text(t.project, 14f, pal.text, bold = true))
         val projectPick = projectSpinner(existing?.project ?: ProjectKind.GENERAL)
         form.addView(projectPick)
+        form.addView(spacer(14))
+
+        // Per-account proxy (v1.32), optional. Type, host and port
+        // only — there is no password field, by design. The note
+        // says plainly that a password proxy cannot work here.
+        form.addView(text(t.proxyTitle, 14f, pal.text, bold = true))
+        val proxyTypes = listOf(
+            ProxyType.NONE, ProxyType.HTTP, ProxyType.SOCKS
+        )
+        val proxyPick = spinnerOf(
+            listOf(t.proxyNone, "HTTP", "SOCKS"),
+            proxyTypes.indexOf(existing?.proxyType ?: ProxyType.NONE)
+                .coerceAtLeast(0)
+        )
+        form.addView(proxyPick)
+        form.addView(spacer(8))
+        val (proxyHostBox, proxyHostField) = formField(
+            t.proxyHost, t.proxyHostHint, existing?.proxyHost ?: ""
+        )
+        proxyHostField.textDirection = View.TEXT_DIRECTION_LTR
+        form.addView(proxyHostBox)
+        val (proxyPortBox, proxyPortField) = formField(
+            t.proxyPort, t.proxyPortHint,
+            if ((existing?.proxyPort ?: 0) > 0) {
+                existing!!.proxyPort.toString()
+            } else {
+                ""
+            }
+        )
+        proxyPortField.textDirection = View.TEXT_DIRECTION_LTR
+        proxyPortField.inputType = InputType.TYPE_CLASS_NUMBER
+        form.addView(proxyPortBox)
+        form.addView(text(t.proxyNote, 13f, pal.muted))
+        form.addView(spacer(8))
+        val proxyTestResult = text("", 13.5f, pal.muted)
+        // A test run inside the form is kept here and stored on
+        // the account at Save, only if the setting still matches
+        // what was tested.
+        var pendingProxyTest: Pair<Logic.ProxySetting, Logic.ProxyTestResult>? =
+            null
+        var formProxyTesting = false
+        val proxyTestButton = button(t.proxyTest) {
+            if (formProxyTesting) return@button
+            val check = Logic.validateProxy(
+                proxyTypes[proxyPick.selectedItemPosition],
+                proxyHostField.text.toString(),
+                proxyPortField.text.toString()
+            )
+            val setting = check.setting
+            if (setting == null || !setting.isProxy) {
+                toast(
+                    when (check.problem) {
+                        Logic.ProxyProblem.HOST_EMPTY -> t.proxyHostEmpty
+                        Logic.ProxyProblem.HOST_INVALID -> t.proxyHostInvalid
+                        Logic.ProxyProblem.PORT_INVALID -> t.proxyPortInvalid
+                        null -> t.proxyNone
+                    }
+                )
+                return@button
+            }
+            formProxyTesting = true
+            proxyTestResult.text = t.proxyTesting
+            Thread {
+                val result = Logic.testProxySocket(setting)
+                runOnUiThread {
+                    formProxyTesting = false
+                    pendingProxyTest = setting to result
+                    proxyTestResult.text = when {
+                        result.ok -> t.proxyTestOk + " " +
+                            result.millis + " ms"
+                        result.authRequired -> t.proxyTestAuth
+                        else -> t.proxyTestFailed
+                    }
+                    proxyTestResult.setTextColor(
+                        if (result.ok) pal.green else pal.red
+                    )
+                }
+            }.start()
+        }
+        form.addView(proxyTestButton)
+        form.addView(spacer(6))
+        form.addView(proxyTestResult)
+        form.addView(spacer(6))
+        // Clear with confirmation and feedback; Save keeps it.
+        form.addView(button(t.proxyClear, danger = true) {
+            val hasProxy =
+                proxyTypes[proxyPick.selectedItemPosition] !=
+                    ProxyType.NONE ||
+                    proxyHostField.text.isNotBlank() ||
+                    proxyPortField.text.isNotBlank()
+            if (!hasProxy) {
+                toast(t.proxyNone)
+                return@button
+            }
+            dialogBuilder()
+                .setTitle(t.proxyClearTitle)
+                .setMessage(t.proxyClearBody)
+                .setPositiveButton(t.proxyClear) { _, _ ->
+                    proxyPick.setSelection(0)
+                    proxyHostField.setText("")
+                    proxyPortField.setText("")
+                    pendingProxyTest = null
+                    proxyTestResult.text = ""
+                    toast(t.proxyCleared)
+                }
+                .setNegativeButton(t.cancel, null)
+                .show()
+        })
 
         val scroll = ScrollView(this).apply { addView(form) }
         val dialog = dialogBuilder()
@@ -2053,6 +2304,22 @@ class MainActivity : Activity() {
                     return@setOnClickListener
                 }
             }
+            val proxyCheck = Logic.validateProxy(
+                proxyTypes[proxyPick.selectedItemPosition],
+                proxyHostField.text.toString(),
+                proxyPortField.text.toString()
+            )
+            val chosenProxy = proxyCheck.setting
+            if (chosenProxy == null) {
+                toast(
+                    when (proxyCheck.problem) {
+                        Logic.ProxyProblem.HOST_EMPTY -> t.proxyHostEmpty
+                        Logic.ProxyProblem.HOST_INVALID -> t.proxyHostInvalid
+                        else -> t.proxyPortInvalid
+                    }
+                )
+                return@setOnClickListener
+            }
             if (existing == null) {
                 // Only a NEW account can be stopped by the limits;
                 // editing an existing one always works.
@@ -2091,8 +2358,17 @@ class MainActivity : Activity() {
                     createdAt = nowSave,
                     creditResetAt = chosenResetAt,
                     stateSince = nowSave,
-                    role = chosenRole, project = chosenProject
+                    role = chosenRole, project = chosenProject,
+                    proxyType = chosenProxy.type,
+                    proxyHost = chosenProxy.host,
+                    proxyPort = chosenProxy.port
                 )
+                pendingProxyTest?.takeIf { it.first == chosenProxy }
+                    ?.let { (_, result) ->
+                        account.proxyTestAt = nowSave
+                        account.proxyTestOk = result.ok
+                        account.proxyTestMs = result.millis
+                    }
                 data.accounts.add(account)
                 act(
                     AllTexts.urdu.actAccountAdded,
@@ -2110,6 +2386,41 @@ class MainActivity : Activity() {
                 existing.creditResetAt = chosenResetAt
                 existing.role = chosenRole
                 existing.project = chosenProject
+                val oldProxy = Logic.proxySettingOf(existing)
+                val proxyChanged =
+                    (oldProxy ?: Logic.ProxySetting(
+                        ProxyType.NONE, "", 0
+                    )) != chosenProxy ||
+                        Logic.proxySettingInvalid(existing)
+                existing.proxyType = chosenProxy.type
+                existing.proxyHost = chosenProxy.host
+                existing.proxyPort = chosenProxy.port
+                if (proxyChanged) {
+                    // A changed proxy starts untested; a test run
+                    // in this form for the new setting counts.
+                    existing.proxyTestAt = 0L
+                    existing.proxyTestOk = false
+                    existing.proxyTestMs = -1L
+                    pendingProxyTest?.takeIf { it.first == chosenProxy }
+                        ?.let { (_, result) ->
+                            existing.proxyTestAt = nowSave
+                            existing.proxyTestOk = result.ok
+                            existing.proxyTestMs = result.millis
+                        }
+                    actFor(
+                        existing,
+                        if (chosenProxy.isProxy) {
+                            AllTexts.urdu.actProxySet
+                        } else {
+                            AllTexts.urdu.actProxyCleared
+                        },
+                        if (chosenProxy.isProxy) {
+                            AllTexts.english.actProxySet
+                        } else {
+                            AllTexts.english.actProxyCleared
+                        }
+                    )
+                }
                 act(
                     AllTexts.urdu.actAccountEdited,
                     AllTexts.english.actAccountEdited, name, chosenProject
@@ -3603,6 +3914,858 @@ class MainActivity : Activity() {
         })
     }
 
+    // ---------- in-app update (v1.31) ----------
+    // Settings button -> check this app's own GitHub release ->
+    // confirm version + size -> download inside the app with
+    // progress and cancel -> verify size, SHA-256, package,
+    // versionCode and signing certificate -> one system installer
+    // over the old app. Any failed check stops the install with a
+    // plain reason. Data and Workspace logins are never touched,
+    // and uninstalling is never suggested.
+
+    private fun installedVersionCode(): Long = try {
+        @Suppress("DEPRECATION")
+        val info = packageManager.getPackageInfo(packageName, 0)
+        if (Build.VERSION.SDK_INT >= 28) info.longVersionCode
+        else info.versionCode.toLong()
+    } catch (e: Exception) {
+        0L
+    }
+
+    private fun updateDir(): File = File(cacheDir, UpdateFileProvider.UPDATE_DIR)
+
+    private fun updateFileFor(release: Logic.UpdateRelease): File =
+        File(updateDir(), release.assetName)
+
+    private fun updateErrorText(failure: Logic.UpdateFailure?): String =
+        when (failure) {
+            Logic.UpdateFailure.NO_INTERNET -> t.updateErrorNoInternet
+            Logic.UpdateFailure.BAD_RELEASE -> t.updateErrorBadRelease
+            Logic.UpdateFailure.SIZE_MISMATCH -> t.updateErrorSize
+            Logic.UpdateFailure.HASH_MISMATCH -> t.updateErrorHash
+            Logic.UpdateFailure.WRONG_PACKAGE -> t.updateErrorPackage
+            Logic.UpdateFailure.VERSION_NOT_NEWER -> t.updateErrorVersion
+            Logic.UpdateFailure.SIGNING_MISMATCH -> t.updateErrorSigning
+            else -> t.updateErrorGeneric
+        }
+
+    private fun updateOnUi(action: () -> Unit) {
+        runOnUiThread {
+            if (!isFinishing && !isDestroyed) action()
+        }
+    }
+
+    /** The update part of the Settings about card, by state. */
+    private fun renderUpdateSection(about: LinearLayout) {
+        updateStatusView = null
+        updateProgressView = null
+        val release = updateRelease
+        fun versionSizeLine(): String =
+            t.versionLabel + ": " + (release?.versionName ?: "") +
+                " • " + t.updateSizeLabel + " " +
+                Logic.formatUpdateSize(release?.sizeBytes ?: 0L)
+        about.addView(spacer(10))
+        when (updateState) {
+            Logic.UpdateState.IDLE -> {
+                about.addView(button(t.checkForUpdates, primary = true) {
+                    startUpdateCheck()
+                })
+            }
+            Logic.UpdateState.CHECKING -> {
+                about.addView(text(t.updateChecking, 14f, pal.muted))
+                about.addView(spacer(8))
+                about.addView(button(t.checkForUpdates, primary = true) {
+                    startUpdateCheck()
+                }.apply { isEnabled = false; alpha = 0.55f })
+            }
+            Logic.UpdateState.UPDATE_AVAILABLE -> {
+                about.addView(
+                    text(
+                        t.updateAvailableTitle + " — v" +
+                            (release?.versionName ?: ""),
+                        15f, pal.green, bold = true
+                    )
+                )
+                about.addView(spacer(4))
+                about.addView(text(versionSizeLine(), 13.5f, pal.muted))
+                about.addView(spacer(4))
+                about.addView(text(t.updateAvailableBody, 13.5f, pal.text))
+                about.addView(spacer(8))
+                about.addView(button(t.updateDownload, primary = true) {
+                    startUpdateDownload()
+                })
+            }
+            Logic.UpdateState.UP_TO_DATE -> {
+                about.addView(
+                    text(
+                        t.updateUpToDate + " " +
+                            (installedVersionName() ?: ""),
+                        14f, pal.green, bold = true
+                    )
+                )
+                about.addView(spacer(8))
+                about.addView(button(t.checkForUpdates, primary = true) {
+                    startUpdateCheck()
+                })
+            }
+            Logic.UpdateState.DOWNLOADING -> {
+                val total = release?.sizeBytes ?: 0L
+                val status = text(
+                    updateProgressLine(total), 14f, pal.text, bold = true
+                )
+                updateStatusView = status
+                about.addView(status)
+                about.addView(spacer(8))
+                val bar = ProgressBar(
+                    this, null, android.R.attr.progressBarStyleHorizontal
+                ).apply {
+                    max = 100
+                    progress = Logic.downloadPercent(
+                        updateDownloadedBytes, total
+                    )
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, dp(10)
+                    )
+                }
+                updateProgressView = bar
+                about.addView(bar)
+                about.addView(spacer(8))
+                about.addView(button(t.updateCancelDownload, danger = true) {
+                    cancelUpdateDownload()
+                })
+            }
+            Logic.UpdateState.VERIFYING -> {
+                about.addView(text(t.updateVerifying, 14f, pal.muted))
+                about.addView(spacer(8))
+                about.addView(button(t.updateDownload, primary = true) {
+                    startUpdateDownload()
+                }.apply { isEnabled = false; alpha = 0.55f })
+            }
+            Logic.UpdateState.READY_TO_INSTALL -> {
+                about.addView(
+                    text(t.updateReadyTitle, 15f, pal.green, bold = true)
+                )
+                if (updateReadyFileFound) {
+                    about.addView(spacer(4))
+                    about.addView(
+                        text(t.updateReadyFileFound, 13.5f, pal.muted)
+                    )
+                }
+                about.addView(spacer(4))
+                about.addView(text(versionSizeLine(), 13.5f, pal.muted))
+                about.addView(spacer(4))
+                about.addView(text(t.updateReadyBody, 13.5f, pal.text))
+                about.addView(spacer(8))
+                about.addView(button(t.updateInstall, primary = true) {
+                    startUpdateInstall()
+                })
+            }
+            Logic.UpdateState.NEED_PERMISSION -> {
+                about.addView(
+                    text(t.updatePermissionTitle, 15f, pal.amber, bold = true)
+                )
+                about.addView(spacer(4))
+                about.addView(text(t.updatePermissionBody, 13.5f, pal.text))
+                about.addView(spacer(8))
+                about.addView(
+                    button(t.updatePermissionOpenSettings, primary = true) {
+                        openInstallPermissionSettings()
+                    }
+                )
+                about.addView(spacer(8))
+                about.addView(button(t.updateInstall) { startUpdateInstall() })
+            }
+            Logic.UpdateState.INSTALLING -> {
+                about.addView(text(t.updateInstalling, 14f, pal.muted))
+                about.addView(spacer(8))
+                about.addView(button(t.updateInstall, primary = true) {
+                    startUpdateInstall()
+                }.apply { isEnabled = false; alpha = 0.55f })
+            }
+            Logic.UpdateState.INSTALL_NOT_DONE -> {
+                about.addView(
+                    text(t.updateInstallNotDone, 14f, pal.amber)
+                )
+                about.addView(spacer(8))
+                about.addView(button(t.updateRetryInstall, primary = true) {
+                    startUpdateInstall()
+                })
+                about.addView(spacer(8))
+                about.addView(button(t.checkForUpdates) { startUpdateCheck() })
+            }
+            Logic.UpdateState.FAILED -> {
+                about.addView(
+                    text(t.updateFailedTitle, 15f, pal.red, bold = true)
+                )
+                about.addView(spacer(4))
+                about.addView(
+                    text(updateErrorText(updateFailure), 13.5f, pal.text)
+                )
+                about.addView(spacer(8))
+                about.addView(button(t.updateRetry, primary = true) {
+                    if (updateFailedInDownload && updateRelease != null) {
+                        startUpdateDownload()
+                    } else {
+                        startUpdateCheck()
+                    }
+                })
+                if (updateFailedInDownload) {
+                    about.addView(spacer(8))
+                    about.addView(button(t.checkForUpdates) {
+                        startUpdateCheck()
+                    })
+                }
+            }
+        }
+        // The release page stays as the secondary way, always.
+        about.addView(spacer(8))
+        about.addView(button(t.updateOpenReleasePage) {
+            try {
+                startActivity(
+                    Intent(Intent.ACTION_VIEW, Uri.parse(Logic.UPDATE_URL))
+                )
+            } catch (e: Exception) {
+                toast(t.cannotOpen)
+            }
+        })
+    }
+
+    private fun updateProgressLine(totalBytes: Long): String =
+        t.updateDownloading + " " +
+            Logic.downloadPercent(updateDownloadedBytes, totalBytes) +
+            "% • " + Logic.formatUpdateSize(updateDownloadedBytes) +
+            " / " + Logic.formatUpdateSize(totalBytes)
+
+    /** Step 1: ask GitHub for the latest release of this app only. */
+    private fun startUpdateCheck() {
+        val next = Logic.nextUpdateState(
+            updateState, Logic.UpdateEvent.CHECK_TAPPED
+        )
+        if (next == updateState) return // busy: second tap does nothing
+        updateState = next
+        updateFailure = null
+        updateFailedInDownload = false
+        render()
+        Thread {
+            var failure: Logic.UpdateFailure? = null
+            var release: Logic.UpdateRelease? = null
+            try {
+                val json = fetchUpdateText(Logic.UPDATE_API_URL)
+                release = Logic.parseLatestRelease(json)
+                if (release == null) failure = Logic.UpdateFailure.BAD_RELEASE
+            } catch (e: IOException) {
+                failure = Logic.UpdateFailure.NO_INTERNET
+            } catch (e: Exception) {
+                failure = Logic.UpdateFailure.GENERIC
+            }
+            val found = release
+            val failed = failure
+            updateOnUi {
+                if (updateState != Logic.UpdateState.CHECKING) return@updateOnUi
+                when {
+                    failed != null || found == null -> {
+                        updateFailure = failed ?: Logic.UpdateFailure.GENERIC
+                        updateState = Logic.nextUpdateState(
+                            updateState, Logic.UpdateEvent.CHECK_FAILED
+                        )
+                        render()
+                        toast(updateErrorText(updateFailure))
+                    }
+                    Logic.isNewerVersion(
+                        found.versionName, installedVersionName()
+                    ) -> {
+                        updateRelease = found
+                        updateReadyFileFound = false
+                        updateState = Logic.nextUpdateState(
+                            updateState, Logic.UpdateEvent.CHECK_FOUND_NEW
+                        )
+                        render()
+                        confirmUpdateDownload(found)
+                    }
+                    else -> {
+                        updateState = Logic.nextUpdateState(
+                            updateState, Logic.UpdateEvent.CHECK_UP_TO_DATE
+                        )
+                        render()
+                        toast(
+                            t.updateUpToDate + " " +
+                                (installedVersionName() ?: "")
+                        )
+                    }
+                }
+            }
+        }.start()
+    }
+
+    /** Version + size confirmation before any download starts. */
+    private fun confirmUpdateDownload(release: Logic.UpdateRelease) {
+        dialogBuilder()
+            .setTitle(t.updateAvailableTitle + " — v" + release.versionName)
+            .setMessage(
+                t.versionLabel + ": " + release.versionName + "\n" +
+                    t.updateSizeLabel + " " +
+                    Logic.formatUpdateSize(release.sizeBytes) + "\n\n" +
+                    t.updateAvailableBody
+            )
+            .setPositiveButton(t.updateDownload) { _, _ ->
+                startUpdateDownload()
+            }
+            .setNegativeButton(t.cancel, null)
+            .show()
+    }
+
+    private fun openUpdateConnection(url: String): HttpURLConnection {
+        val connection = URL(url).openConnection() as HttpURLConnection
+        connection.connectTimeout = 15000
+        connection.readTimeout = 30000
+        connection.instanceFollowRedirects = false
+        connection.setRequestProperty(
+            "User-Agent",
+            "AI-Accounts-Control/" + (installedVersionName() ?: "1")
+        )
+        connection.setRequestProperty("Accept", "application/vnd.github+json")
+        return connection
+    }
+
+    /** Small text answer (the release JSON), size-capped. */
+    private fun fetchUpdateText(url: String): String {
+        val connection = openUpdateConnection(url)
+        updateConnection = connection
+        try {
+            if (connection.responseCode != 200) {
+                throw IOException("HTTP " + connection.responseCode)
+            }
+            val bytes = connection.inputStream.use { input ->
+                val buffer = ByteArray(16384)
+                val out = java.io.ByteArrayOutputStream()
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read < 0) break
+                    out.write(buffer, 0, read)
+                    if (out.size() > 1024 * 1024) {
+                        throw IOException("Answer too large")
+                    }
+                }
+                out.toByteArray()
+            }
+            return String(bytes, Charsets.UTF_8)
+        } finally {
+            connection.disconnect()
+            if (updateConnection === connection) updateConnection = null
+        }
+    }
+
+    /** Step 2: download inside the app, progress + cancel. */
+    private fun startUpdateDownload() {
+        val release = updateRelease ?: return
+        val next = Logic.nextUpdateState(
+            updateState, Logic.UpdateEvent.DOWNLOAD_TAPPED
+        )
+        if (next == updateState) return // busy: second tap does nothing
+        updateState = next
+        updateFailure = null
+        updateFailedInDownload = true
+        updateCancelRequested = false
+        updateDownloadedBytes = 0L
+        render()
+        Thread { downloadUpdateFile(release) }.start()
+    }
+
+    private fun cancelUpdateDownload() {
+        if (updateState != Logic.UpdateState.DOWNLOADING) return
+        updateCancelRequested = true
+        try {
+            updateConnection?.disconnect()
+        } catch (e: Exception) {
+            // The download thread settles the state either way.
+        }
+    }
+
+    private fun downloadUpdateFile(release: Logic.UpdateRelease) {
+        val dir = updateDir()
+        val partFile = File(dir, release.assetName + ".part")
+        val finalFile = updateFileFor(release)
+        var failure: Logic.UpdateFailure? = null
+        try {
+            if (!dir.exists()) dir.mkdirs()
+            var url = release.downloadUrl
+            var redirects = 0
+            var done = false
+            while (!done) {
+                val connection = openUpdateConnection(url)
+                updateConnection = connection
+                try {
+                    val code = connection.responseCode
+                    if (code == 301 || code == 302 || code == 303 ||
+                        code == 307 || code == 308
+                    ) {
+                        val location = connection.getHeaderField("Location")
+                        if (location == null ||
+                            !Logic.isAllowedUpdateRedirect(location) ||
+                            ++redirects > 5
+                        ) {
+                            throw IOException("Redirect refused")
+                        }
+                        url = location
+                        continue
+                    }
+                    if (code != 200) throw IOException("HTTP $code")
+                    val declared = connection.contentLengthLong
+                    if (declared > 0L && declared != release.sizeBytes) {
+                        failure = Logic.UpdateFailure.SIZE_MISMATCH
+                        break
+                    }
+                    connection.inputStream.use { input ->
+                        partFile.outputStream().use { output ->
+                            val buffer = ByteArray(16384)
+                            var total = 0L
+                            var lastPercent = -1
+                            while (true) {
+                                if (updateCancelRequested) {
+                                    throw IOException("Cancelled")
+                                }
+                                val read = input.read(buffer)
+                                if (read < 0) break
+                                total += read
+                                if (total > release.sizeBytes) {
+                                    failure =
+                                        Logic.UpdateFailure.SIZE_MISMATCH
+                                    break
+                                }
+                                output.write(buffer, 0, read)
+                                updateDownloadedBytes = total
+                                val percent = Logic.downloadPercent(
+                                    total, release.sizeBytes
+                                )
+                                if (percent != lastPercent) {
+                                    lastPercent = percent
+                                    updateOnUi {
+                                        updateStatusView?.text =
+                                            updateProgressLine(
+                                                release.sizeBytes
+                                            )
+                                        updateProgressView?.progress = percent
+                                    }
+                                }
+                            }
+                            output.flush()
+                        }
+                    }
+                    done = true
+                } finally {
+                    connection.disconnect()
+                    if (updateConnection === connection) {
+                        updateConnection = null
+                    }
+                }
+            }
+            if (failure == null && !updateCancelRequested) {
+                // Step 3: verify before the file may install.
+                updateOnUi {
+                    if (updateState == Logic.UpdateState.DOWNLOADING) {
+                        updateState = Logic.nextUpdateState(
+                            updateState, Logic.UpdateEvent.DOWNLOAD_DONE
+                        )
+                        render()
+                    }
+                }
+                failure = verifyUpdateFile(partFile, release)
+            }
+        } catch (e: IOException) {
+            if (!updateCancelRequested && failure == null) {
+                failure = Logic.UpdateFailure.NO_INTERNET
+            }
+        } catch (e: Exception) {
+            if (!updateCancelRequested && failure == null) {
+                failure = Logic.UpdateFailure.GENERIC
+            }
+        }
+        if (failure == null && !updateCancelRequested) {
+            if (finalFile.exists()) finalFile.delete()
+            if (partFile.renameTo(finalFile)) {
+                // Only the newest verified file stays in cache.
+                dir.listFiles()?.forEach { old ->
+                    if (old.name != finalFile.name &&
+                        old.name.endsWith(".apk")
+                    ) {
+                        old.delete()
+                    }
+                }
+                saveReadyUpdateMetadata(release)
+            } else {
+                failure = Logic.UpdateFailure.GENERIC
+            }
+        }
+        if (failure != null || updateCancelRequested) {
+            // A file that failed a check is never kept for install
+            // and never handed to the installer.
+            partFile.delete()
+        }
+        val failed = failure
+        updateOnUi {
+            when {
+                updateCancelRequested -> {
+                    updateState = Logic.nextUpdateState(
+                        Logic.UpdateState.DOWNLOADING,
+                        Logic.UpdateEvent.DOWNLOAD_CANCELLED
+                    )
+                    render()
+                    toast(t.updateDownloadCancelled)
+                }
+                failed != null -> {
+                    updateFailure = failed
+                    updateState = Logic.nextUpdateState(
+                        Logic.UpdateState.VERIFYING,
+                        Logic.UpdateEvent.VERIFY_FAILED
+                    )
+                    render()
+                    toast(updateErrorText(failed))
+                }
+                else -> {
+                    act(
+                        AllTexts.urdu.updateActDownloaded,
+                        AllTexts.english.updateActDownloaded,
+                        "v" + release.versionName
+                    )
+                    save()
+                    updateState = Logic.nextUpdateState(
+                        Logic.UpdateState.VERIFYING,
+                        Logic.UpdateEvent.VERIFY_OK
+                    )
+                    render()
+                    toast(t.updateReadyTitle + " — v" + release.versionName)
+                }
+            }
+        }
+    }
+
+    /**
+     * Every check on a downloaded file: exact size, SHA-256 digest,
+     * this app's package, versionCode above the installed one, and
+     * the same signing certificate as the installed app.
+     */
+    private fun verifyUpdateFile(
+        file: File, release: Logic.UpdateRelease
+    ): Logic.UpdateFailure? {
+        val actualSha = try {
+            sha256OfFile(file)
+        } catch (e: Exception) {
+            return Logic.UpdateFailure.GENERIC
+        }
+        Logic.checkDownloadedFile(
+            release.sizeBytes, file.length(), release.sha256, actualSha
+        )?.let { return it }
+        return verifyArchiveApk(file)
+    }
+
+    /** Package / versionCode / signing check of an APK file. */
+    private fun verifyArchiveApk(file: File): Logic.UpdateFailure? {
+        val archive = archivePackageInfo(file)
+            ?: return Logic.UpdateFailure.GENERIC
+        val archiveCode = if (Build.VERSION.SDK_INT >= 28) {
+            archive.longVersionCode
+        } else {
+            @Suppress("DEPRECATION")
+            archive.versionCode.toLong()
+        }
+        val failure = Logic.checkArchiveApk(
+            archive.packageName, archiveCode, installedVersionCode(),
+            signingDigests(archive) == installedSigningDigests() &&
+                signingDigests(archive).isNotEmpty()
+        )
+        if (failure == null) updateReadyVersionCode = archiveCode
+        return failure
+    }
+
+    private fun archivePackageInfo(file: File): PackageInfo? = try {
+        @Suppress("DEPRECATION")
+        val flags = if (Build.VERSION.SDK_INT >= 28) {
+            PackageManager.GET_SIGNING_CERTIFICATES
+        } else {
+            PackageManager.GET_SIGNATURES
+        }
+        packageManager.getPackageArchiveInfo(file.absolutePath, flags)
+    } catch (e: Exception) {
+        null
+    }
+
+    private fun installedSigningDigests(): Set<String> = try {
+        @Suppress("DEPRECATION")
+        val flags = if (Build.VERSION.SDK_INT >= 28) {
+            PackageManager.GET_SIGNING_CERTIFICATES
+        } else {
+            PackageManager.GET_SIGNATURES
+        }
+        signingDigests(packageManager.getPackageInfo(packageName, flags))
+    } catch (e: Exception) {
+        emptySet()
+    }
+
+    /** SHA-256 of each signing certificate, as lowercase hex. */
+    private fun signingDigests(info: PackageInfo): Set<String> {
+        val certs: List<ByteArray> = if (Build.VERSION.SDK_INT >= 28) {
+            info.signingInfo?.apkContentsSigners
+                ?.map { it.toByteArray() } ?: emptyList()
+        } else {
+            @Suppress("DEPRECATION")
+            info.signatures?.map { it.toByteArray() } ?: emptyList()
+        }
+        return certs.map { bytes ->
+            MessageDigest.getInstance("SHA-256").digest(bytes)
+                .joinToString("") { "%02x".format(it.toInt() and 0xFF) }
+        }.toSet()
+    }
+
+    private fun sha256OfFile(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buffer = ByteArray(16384)
+            while (true) {
+                val read = input.read(buffer)
+                if (read < 0) break
+                digest.update(buffer, 0, read)
+            }
+        }
+        return digest.digest()
+            .joinToString("") { "%02x".format(it.toInt() and 0xFF) }
+    }
+
+    private fun saveReadyUpdateMetadata(release: Logic.UpdateRelease) {
+        prefs().edit()
+            .putString("update_ready_version", release.versionName)
+            .putLong("update_ready_size", release.sizeBytes)
+            .putString("update_ready_sha256", release.sha256)
+            .putLong("update_ready_code", updateReadyVersionCode)
+            .commit()
+    }
+
+    private fun clearReadyUpdateMetadata() {
+        prefs().edit()
+            .remove("update_ready_version")
+            .remove("update_ready_size")
+            .remove("update_ready_sha256")
+            .remove("update_ready_code")
+            .commit()
+    }
+
+    private fun canInstallPackages(): Boolean =
+        Build.VERSION.SDK_INT < 26 || packageManager.canRequestPackageInstalls()
+
+    /** Step 4: one system installer, over the old app. */
+    private fun startUpdateInstall() {
+        val release = updateRelease ?: return
+        if (updateState != Logic.UpdateState.READY_TO_INSTALL &&
+            updateState != Logic.UpdateState.INSTALL_NOT_DONE &&
+            updateState != Logic.UpdateState.NEED_PERMISSION
+        ) {
+            return // busy or nothing ready: second tap does nothing
+        }
+        val file = updateFileFor(release)
+        if (!file.isFile) {
+            updateFailure = Logic.UpdateFailure.GENERIC
+            updateFailedInDownload = false
+            updateState = Logic.UpdateState.FAILED
+            render()
+            toast(updateErrorText(updateFailure))
+            return
+        }
+        if (!canInstallPackages()) {
+            updateState = Logic.nextUpdateState(
+                updateState, Logic.UpdateEvent.PERMISSION_MISSING
+            )
+            render()
+            dialogBuilder()
+                .setTitle(t.updatePermissionTitle)
+                .setMessage(t.updatePermissionBody)
+                .setPositiveButton(t.updatePermissionOpenSettings) { _, _ ->
+                    openInstallPermissionSettings()
+                }
+                .setNegativeButton(t.cancel, null)
+                .show()
+            return
+        }
+        val next = Logic.nextUpdateState(
+            updateState, Logic.UpdateEvent.INSTALL_TAPPED
+        )
+        if (next != Logic.UpdateState.INSTALLING) {
+            // From NEED_PERMISSION with permission now granted, the
+            // same verified file goes ahead in this one tap.
+            updateState = Logic.UpdateState.READY_TO_INSTALL
+            startUpdateInstall()
+            return
+        }
+        updateState = next
+        prefs().edit()
+            .putLong("update_pending_code", updateReadyVersionCode)
+            .putString("update_pending_version", release.versionName)
+            .commit()
+        act(
+            AllTexts.urdu.updateActInstallStarted,
+            AllTexts.english.updateActInstallStarted,
+            "v" + release.versionName
+        )
+        save()
+        render()
+        val uri = Uri.Builder()
+            .scheme("content")
+            .authority(UpdateFileProvider.AUTHORITY)
+            .appendPath(release.assetName)
+            .build()
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, UpdateFileProvider.APK_MIME)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            clipData = ClipData.newRawUri(release.assetName, uri)
+        }
+        try {
+            updateInstallerLaunched = true
+            startActivity(intent)
+        } catch (e: Exception) {
+            updateInstallerLaunched = false
+            updateState = Logic.nextUpdateState(
+                updateState, Logic.UpdateEvent.RETURNED_NOT_INSTALLED
+            )
+            render()
+            toast(updateErrorText(Logic.UpdateFailure.GENERIC))
+        }
+    }
+
+    private fun openInstallPermissionSettings() {
+        updateAwaitingPermission = true
+        try {
+            startActivity(
+                Intent(
+                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:$packageName")
+                )
+            )
+        } catch (e: Exception) {
+            try {
+                startActivity(
+                    Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES)
+                )
+            } catch (e2: Exception) {
+                updateAwaitingPermission = false
+                toast(t.cannotOpen)
+            }
+        }
+    }
+
+    /**
+     * Back from the installer or the permission setting. True when
+     * the update state was settled here and the screen repainted.
+     * A second automatic installer is never launched from here,
+     * except the one install babar already asked for once the
+     * permission he just granted makes it possible.
+     */
+    private fun handleUpdateOnResume(): Boolean {
+        if (updateState == Logic.UpdateState.INSTALLING &&
+            updateInstallerLaunched
+        ) {
+            updateInstallerLaunched = false
+            // Still this same old version running: the install did
+            // not finish. Say so plainly; retry uses the same file.
+            updateState = Logic.nextUpdateState(
+                updateState, Logic.UpdateEvent.RETURNED_NOT_INSTALLED
+            )
+            return true
+        }
+        if (updateState == Logic.UpdateState.NEED_PERMISSION &&
+            updateAwaitingPermission
+        ) {
+            updateAwaitingPermission = false
+            if (canInstallPackages()) {
+                updateState = Logic.nextUpdateState(
+                    updateState, Logic.UpdateEvent.PERMISSION_GRANTED
+                )
+                render(restoreKeyboard = true)
+                startUpdateInstall()
+            }
+            return true
+        }
+        return false
+    }
+
+    /**
+     * Fresh start: if the pending install really landed, say so and
+     * clean the cache file; else recognise a verified ready file
+     * from before (version + hash checked again) so babar can
+     * install without downloading again.
+     */
+    private fun handleUpdateOnStart() {
+        val p = prefs()
+        val pendingCode = p.getLong("update_pending_code", 0L)
+        val pendingVersion = p.getString("update_pending_version", null)
+        if (pendingCode > 0L && installedVersionCode() >= pendingCode) {
+            p.edit().remove("update_pending_code")
+                .remove("update_pending_version").commit()
+            val readyVersion = p.getString("update_ready_version", null)
+            if (readyVersion != null) {
+                File(updateDir(), Logic.updateAssetName(readyVersion))
+                    .delete()
+            }
+            clearReadyUpdateMetadata()
+            updateState = Logic.UpdateState.UP_TO_DATE
+            act(
+                AllTexts.urdu.updateActDone,
+                AllTexts.english.updateActDone,
+                "v" + (pendingVersion ?: installedVersionName() ?: "")
+            )
+            save()
+            toast(
+                t.updateSuccess + " " + (installedVersionName() ?: "")
+            )
+            if (tab == Tab.SETTINGS) render()
+            return
+        }
+        val readyVersion = p.getString("update_ready_version", null)
+            ?: return
+        val readySize = p.getLong("update_ready_size", 0L)
+        val readySha = p.getString("update_ready_sha256", null) ?: return
+        if (Logic.versionParts(readyVersion) == null || readySize <= 0L) {
+            clearReadyUpdateMetadata()
+            return
+        }
+        val release = Logic.UpdateRelease(
+            tag = "v$readyVersion",
+            versionName = readyVersion,
+            assetName = Logic.updateAssetName(readyVersion),
+            downloadUrl = Logic.updateDownloadUrl(readyVersion),
+            sizeBytes = readySize,
+            sha256 = readySha
+        )
+        Thread {
+            val file = updateFileFor(release)
+            val failure = if (file.isFile) {
+                verifyUpdateFile(file, release)
+            } else {
+                Logic.UpdateFailure.GENERIC
+            }
+            updateOnUi {
+                if (updateState != Logic.UpdateState.IDLE) {
+                    return@updateOnUi
+                }
+                if (failure == null) {
+                    updateRelease = release
+                    updateReadyFileFound = true
+                    updateState = if (pendingCode > 0L) {
+                        Logic.UpdateState.INSTALL_NOT_DONE
+                    } else {
+                        Logic.UpdateState.READY_TO_INSTALL
+                    }
+                    if (tab == Tab.SETTINGS) render()
+                } else {
+                    // Stale or broken cache file: never offered.
+                    file.delete()
+                    clearReadyUpdateMetadata()
+                    if (pendingCode > 0L) {
+                        prefs().edit().remove("update_pending_code")
+                            .remove("update_pending_version").commit()
+                    }
+                }
+            }
+        }.start()
+    }
+
     // ---------- settings / backup ----------
 
     private fun renderSettings() {
@@ -3754,7 +4917,8 @@ class MainActivity : Activity() {
                                     "data_before_import",
                                     Store.toJson(
                                         data, System.currentTimeMillis(),
-                                        pretty = false
+                                        pretty = false,
+                                    includeProxyTest = true
                                     )
                                 )
                                 .putLong(
@@ -3818,16 +4982,7 @@ class MainActivity : Activity() {
         )
         about.addView(spacer(6))
         about.addView(text(t.checkForUpdatesBody, 13.5f, pal.muted))
-        about.addView(spacer(10))
-        about.addView(button(t.checkForUpdates, primary = true) {
-            try {
-                startActivity(
-                    Intent(Intent.ACTION_VIEW, Uri.parse(Logic.UPDATE_URL))
-                )
-            } catch (e: Exception) {
-                toast(t.cannotOpen)
-            }
-        })
+        renderUpdateSection(about)
         content.addView(about)
 
         content.addView(button(t.deleteAll, danger = true) {
@@ -4041,6 +5196,10 @@ class MainActivity : Activity() {
                     details.append("\n").append(t.importDuplicateNames).append(" ")
                         .append(report.duplicateNames)
                 }
+                if (report.invalidProxies > 0) {
+                    details.append("\n").append(t.importInvalidProxies)
+                        .append(" ").append(report.invalidProxies)
+                }
                 // Above the new-record limit but inside the hard ceiling
                 // the import is allowed; warn plainly that new records
                 // wait until the count or size comes down.
@@ -4061,7 +5220,8 @@ class MainActivity : Activity() {
                                 "data_before_import",
                                 Store.toJson(
                                     data, System.currentTimeMillis(),
-                                    pretty = false
+                                    pretty = false,
+                                includeProxyTest = true
                                 )
                             )
                             .putLong("data_before_import_at", System.currentTimeMillis())

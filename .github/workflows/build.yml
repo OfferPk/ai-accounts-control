@@ -26,15 +26,16 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Privacy guard - exactly INTERNET permission in manifest
+      - name: Privacy guard - exactly INTERNET + REQUEST_INSTALL_PACKAGES in manifest
         run: |
-          PERMS=$(grep -oE '<uses-permission[^>]*android:name="[^"]+"' app/src/main/AndroidManifest.xml | grep -oE 'android:name="[^"]+"' | cut -d'"' -f2 || true)
+          PERMS=$(grep -oE '<uses-permission[^>]*android:name="[^"]+"' app/src/main/AndroidManifest.xml | grep -oE 'android:name="[^"]+"' | cut -d'"' -f2 | sort || true)
           echo "manifest permissions: $PERMS"
-          if [ "$PERMS" != "android.permission.INTERNET" ]; then
-            echo "Manifest must request exactly one permission, INTERNET (v1.30 Workspace) - failing"
+          EXPECTED=$(printf 'android.permission.INTERNET\nandroid.permission.REQUEST_INSTALL_PACKAGES')
+          if [ "$PERMS" != "$EXPECTED" ]; then
+            echo "Manifest must request exactly INTERNET + REQUEST_INSTALL_PACKAGES (v1.30 Workspace, v1.31 in-app update) - failing"
             exit 1
           fi
-          echo "OK: exactly INTERNET permission in manifest"
+          echo "OK: exactly INTERNET + REQUEST_INSTALL_PACKAGES in manifest"
 
       - name: Unit tests
         run: |
@@ -86,18 +87,19 @@ jobs:
       - name: Build signed release APK
         run: ./gradlew assembleRelease --stacktrace
 
-      - name: Verify built APK requests exactly INTERNET permission
+      - name: Verify built APK requests exactly INTERNET + REQUEST_INSTALL_PACKAGES
         run: |
           AAPT2=$(find "$ANDROID_HOME/build-tools" -name aapt2 | sort -V | tail -1)
           echo "Using $AAPT2"
           "$AAPT2" dump permissions app/build/outputs/apk/release/app-release.apk | tee /tmp/permissions.txt
-          PERMS=$(grep -E '^uses-permission' /tmp/permissions.txt | grep -oE "name='[^']+'" | cut -d"'" -f2 || true)
+          PERMS=$(grep -E '^uses-permission' /tmp/permissions.txt | grep -oE "name='[^']+'" | cut -d"'" -f2 | sort || true)
           echo "built APK permissions: $PERMS"
-          if [ "$PERMS" != "android.permission.INTERNET" ]; then
-            echo "Built APK must request exactly one permission, INTERNET (v1.30 Workspace) - failing"
+          EXPECTED=$(printf 'android.permission.INTERNET\nandroid.permission.REQUEST_INSTALL_PACKAGES')
+          if [ "$PERMS" != "$EXPECTED" ]; then
+            echo "Built APK must request exactly INTERNET + REQUEST_INSTALL_PACKAGES (v1.30 Workspace, v1.31 in-app update) - failing"
             exit 1
           fi
-          echo "OK: built APK requests exactly INTERNET permission"
+          echo "OK: built APK requests exactly INTERNET + REQUEST_INSTALL_PACKAGES"
 
       # Installing bharosa: the APK must be this app, this version, and
       # signed with the one fixed key, or the build fails here instead
@@ -176,16 +178,20 @@ jobs:
           grep -q "E: activity" /tmp/manifest.txt
           grep -q "pk.offer.aiaccounts" /tmp/manifest.txt
           PERM_COUNT=$(grep -c "E: uses-permission" /tmp/manifest.txt || true)
-          if [ "$PERM_COUNT" != "1" ]; then
-            echo "Built manifest must have exactly one uses-permission entry, found $PERM_COUNT - failing"
+          if [ "$PERM_COUNT" != "2" ]; then
+            echo "Built manifest must have exactly two uses-permission entries, found $PERM_COUNT - failing"
             exit 1
           fi
           if ! grep -q "android.permission.INTERNET" /tmp/manifest.txt; then
-            echo "Built manifest permission is not INTERNET - failing"
+            echo "Built manifest is missing INTERNET - failing"
+            exit 1
+          fi
+          if ! grep -q "android.permission.REQUEST_INSTALL_PACKAGES" /tmp/manifest.txt; then
+            echo "Built manifest is missing REQUEST_INSTALL_PACKAGES - failing"
             exit 1
           fi
           echo "OK: zipalign 4, resources.arsc Stored and aligned, manifest entries verified"
-          echo "::notice title=APK alignment::zipalign -c 4 OK, resources.arsc Stored and 4-byte aligned, manifest entries OK, INTERNET-only permission"
+          echo "::notice title=APK alignment::zipalign -c 4 OK, resources.arsc Stored and 4-byte aligned, manifest entries OK, INTERNET + REQUEST_INSTALL_PACKAGES only"
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v7

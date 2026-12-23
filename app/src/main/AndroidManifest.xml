@@ -2,15 +2,18 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <!--
-      Exactly one permission, INTERNET, added in v1.30 for the
-      Workspace: each account logs in once inside the app in its own
-      WebView profile, and that login stays only on this phone. The
-      app never reads, writes or backs up a password or a session
-      cookie, and no other permission is requested. CI fails the
-      build if any permission other than INTERNET appears, or if
-      INTERNET itself goes missing.
+      Exactly two permissions. INTERNET (v1.30) for the Workspace:
+      each account logs in once inside the app in its own WebView
+      profile, and that login stays only on this phone.
+      REQUEST_INSTALL_PACKAGES (v1.31) so the in-app update can hand
+      the verified APK to the system installer, over the old app.
+      The app never reads, writes or backs up a password or a
+      session cookie, and no other permission is requested. CI
+      fails the build if any other permission appears, or if either
+      of these two goes missing.
     -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <queries>
         <intent>
@@ -49,6 +52,14 @@
         <provider
             android:name=".BackupFileProvider"
             android:authorities="pk.offer.aiaccounts.backup"
+            android:exported="false"
+            android:grantUriPermissions="true" />
+
+        <!-- Serves only the verified update APK from cache to the
+             system installer, read-only (v1.31 in-app update). -->
+        <provider
+            android:name=".UpdateFileProvider"
+            android:authorities="pk.offer.aiaccounts.update"
             android:exported="false"
             android:grantUriPermissions="true" />
 
