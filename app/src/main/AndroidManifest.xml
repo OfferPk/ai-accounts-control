@@ -2,13 +2,15 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <!--
-      Privacy proof: there is deliberately NO android.permission.INTERNET
-      (and no other permission at all) in this manifest. Account names,
-      commands and credit notes cannot leave the phone. Opening a service
-      hands its link to the phone browser/app, where the user logs in and
-      approves permission himself. Passwords are never asked for or stored.
-      CI fails the build if INTERNET ever appears.
+      Exactly one permission, INTERNET, added in v1.30 for the
+      Workspace: each account logs in once inside the app in its own
+      WebView profile, and that login stays only on this phone. The
+      app never reads, writes or backs up a password or a session
+      cookie, and no other permission is requested. CI fails the
+      build if any permission other than INTERNET appears, or if
+      INTERNET itself goes missing.
     -->
+    <uses-permission android:name="android.permission.INTERNET" />
 
     <queries>
         <intent>
@@ -34,6 +36,14 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- Workspace (v1.30): per-account WebView profiles, login
+             stays on the phone, one-tap account switcher rail. -->
+        <activity
+            android:name=".WorkspaceActivity"
+            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize" />
 
         <!-- Shares only the backup JSON file from cache, read-only. -->
         <provider

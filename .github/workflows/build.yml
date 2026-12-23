@@ -26,13 +26,15 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Privacy guard - zero permissions in manifest
+      - name: Privacy guard - exactly INTERNET permission in manifest
         run: |
-          if grep -E '<uses-permission' app/src/main/AndroidManifest.xml; then
-            echo "A permission was found - this app must request none at all"
+          PERMS=$(grep -oE '<uses-permission[^>]*android:name="[^"]+"' app/src/main/AndroidManifest.xml | grep -oE 'android:name="[^"]+"' | cut -d'"' -f2 || true)
+          echo "manifest permissions: $PERMS"
+          if [ "$PERMS" != "android.permission.INTERNET" ]; then
+            echo "Manifest must request exactly one permission, INTERNET (v1.30 Workspace) - failing"
             exit 1
           fi
-          echo "OK: zero permissions in manifest"
+          echo "OK: exactly INTERNET permission in manifest"
 
       - name: Unit tests
         run: |
@@ -74,24 +76,28 @@ jobs:
           print(line)
           print(f"::notice title=Test summary::{line}")
           if not paths and os.path.exists("/tmp/gradle-test.log"):
-              tail = open("/tmp/gradle-test.log", encoding="utf-8",
-                          errors="replace").read().splitlines()[-40:]
+              lines = open("/tmp/gradle-test.log", encoding="utf-8",
+                           errors="replace").read().splitlines()
+              keep = [ln for ln in lines if ln.startswith(("e: ", "error:", "FAILURE", "What went wrong", "> ", "Caused by"))]
+              tail = (keep or lines[-40:])[:40]
               print("::error title=Gradle log tail::" + esc("\n".join(tail)[:3500]))
           PY
 
       - name: Build signed release APK
         run: ./gradlew assembleRelease --stacktrace
 
-      - name: Verify built APK requests zero permissions
+      - name: Verify built APK requests exactly INTERNET permission
         run: |
           AAPT2=$(find "$ANDROID_HOME/build-tools" -name aapt2 | sort -V | tail -1)
           echo "Using $AAPT2"
           "$AAPT2" dump permissions app/build/outputs/apk/release/app-release.apk | tee /tmp/permissions.txt
-          if grep -E '^uses-permission' /tmp/permissions.txt; then
-            echo "Built APK requests a permission - failing"
+          PERMS=$(grep -E '^uses-permission' /tmp/permissions.txt | grep -oE "name='[^']+'" | cut -d"'" -f2 || true)
+          echo "built APK permissions: $PERMS"
+          if [ "$PERMS" != "android.permission.INTERNET" ]; then
+            echo "Built APK must request exactly one permission, INTERNET (v1.30 Workspace) - failing"
             exit 1
           fi
-          echo "OK: built APK requests zero permissions"
+          echo "OK: built APK requests exactly INTERNET permission"
 
       # Installing bharosa: the APK must be this app, this version, and
       # signed with the one fixed key, or the build fails here instead
@@ -169,12 +175,17 @@ jobs:
           grep -q "E: application" /tmp/manifest.txt
           grep -q "E: activity" /tmp/manifest.txt
           grep -q "pk.offer.aiaccounts" /tmp/manifest.txt
-          if grep -q "uses-permission" /tmp/manifest.txt; then
-            echo "Built manifest requests a permission - failing"
+          PERM_COUNT=$(grep -c "E: uses-permission" /tmp/manifest.txt || true)
+          if [ "$PERM_COUNT" != "1" ]; then
+            echo "Built manifest must have exactly one uses-permission entry, found $PERM_COUNT - failing"
+            exit 1
+          fi
+          if ! grep -q "android.permission.INTERNET" /tmp/manifest.txt; then
+            echo "Built manifest permission is not INTERNET - failing"
             exit 1
           fi
           echo "OK: zipalign 4, resources.arsc Stored and aligned, manifest entries verified"
-          echo "::notice title=APK alignment::zipalign -c 4 OK, resources.arsc Stored and 4-byte aligned, manifest entries OK, zero permissions"
+          echo "::notice title=APK alignment::zipalign -c 4 OK, resources.arsc Stored and 4-byte aligned, manifest entries OK, INTERNET-only permission"
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v7

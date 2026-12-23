@@ -700,14 +700,21 @@ object Logic {
 
     /**
      * Normalises a service link. Empty stays empty (account without a link is
-     * allowed; opening it then explains). Only http/https links are accepted,
+     * allowed; opening it then explains). A full link with its path is
+     * kept whole, e.g. https://gemini.google.com/u/1/app, query and
+     * fragment included. Only https links are accepted,
      * so a pasted "javascript:" or similar can never be opened by the app.
      * Returns null for an invalid link.
      */
     fun normalizeUrl(raw: String): String? {
-        val trimmed = raw.trim()
+        // Chief, 2026-12-23: pasting a link often brings empty space with
+        // it, so space at both ends is cut automatically. That includes
+        // the invisible paste junk a plain trim misses (non-breaking
+        // space, zero-width marks, byte-order mark). Junk INSIDE the
+        // link still refuses it: "not a link" must never slip through.
+        val trimmed = raw.trim { it.isLinkPasteJunk() }
         if (trimmed.isEmpty()) return ""
-        if (trimmed.any { it.isWhitespace() }) return null
+        if (trimmed.any { it.isLinkPasteJunk() }) return null
         val lower = trimmed.lowercase()
         val withScheme = when {
             lower.startsWith("https://") -> trimmed
@@ -737,6 +744,12 @@ object Logic {
         val fragment = uri.rawFragment?.let { "#$it" } ?: ""
         return "https://$host$portPart$path$query$fragment"
     }
+
+    /** Space and invisible marks that ride along when a link is pasted. */
+    private fun Char.isLinkPasteJunk(): Boolean =
+        isWhitespace() || this == '\u00A0' || this == '\u200B' ||
+            this == '\u200C' || this == '\u200D' || this == '\u2060' ||
+            this == '\uFEFF' || category == CharCategory.SPACE_SEPARATOR
 
     private fun isValidHost(host: String): Boolean {
         if (host.length !in 4..253 || !host.contains(".")) return false
@@ -1335,6 +1348,172 @@ object Logic {
         data.activity
             .filter { project == null || it.project == project }
             .sortedByDescending { it.at }
+
+    // ---------- workspace (v1.30) ----------
+
+    /** Settings "Check for Updates" opens the latest GitHub release page. */
+    const val UPDATE_URL =
+        "https://github.com/OfferPk/ai-accounts-control/releases/latest"
+
+    /**
+     * Stable WebView profile name for one account, from its id only —
+     * never the display name, so renaming an account keeps its login.
+     * The id is sanitised to letters/digits/underscore and a hash of
+     * the full id is appended, so two ids that sanitise to the same
+     * text ("a-b" and "a_b") still get different profiles and their
+     * logins can never mix. The app never reads what is inside a
+     * profile (cookies/session stay with the WebView system).
+     */
+    fun profileNameFor(accountId: String): String {
+        val clean = accountId.map { ch ->
+            if (ch.isLetterOrDigit() || ch == '_') ch else '_'
+        }.joinToString("").take(40)
+        // FNV-1a 64-bit over the full id: stable across runs and
+        // versions, so the same account always finds its own profile.
+        var hash = -3750763034362895579L // FNV offset basis
+        for (ch in accountId) {
+            hash = hash xor ch.code.toLong()
+            hash *= 1099511628211L // FNV prime
+        }
+        val suffix = java.lang.Long.toUnsignedString(hash, 16)
+            .padStart(16, '0')
+        val base = clean.ifEmpty { "account" }
+        return "acct_" + base + "_" + suffix
+    }
+
+    /**
+     * Which account the Workspace opens first: the agent picked on
+     * the rail, else the last workspace account, else the first
+     * account. Null only when there are no accounts at all.
+     */
+    fun workspaceStartAccount(
+        data: AppData, selectedId: String?, lastWorkspaceId: String?
+    ): Account? =
+        selectedId?.let { data.accountById(it) }
+            ?: lastWorkspaceId?.let { data.accountById(it) }
+            ?: data.accounts.firstOrNull()
+
+    /**
+     * The freshest PENDING command for an account — the prompt the
+     * workspace "copy pending" button copies. Newest created wins;
+     * ties go to the most recently updated. Null when none is pending
+     * (the button then says so honestly instead of copying old work).
+     */
+    fun pendingPromptFor(data: AppData, accountId: String): CommandItem? =
+        data.commands
+            .filter {
+                it.accountId == accountId &&
+                    it.status == CommandStatus.PENDING
+            }
+            .maxWithOrNull(
+                compareBy<CommandItem> { it.createdAt }
+                    .thenBy { it.updatedAt }
+            )
+
+    /**
+     * File name for a workspace download, guessed the way a browser
+     * does: Content-Disposition name first, then the last part of the
+     * link, then "download", with an extension from the mime type
+     * when the name has none. Path pieces and control characters are
+     * stripped so a hostile name cannot escape the Downloads folder.
+     * Null for blob:/data:/other non-web links: those cannot be
+     * handed to DownloadManager, and the caller must say so honestly
+     * instead of pretending a download started.
+     */
+    fun downloadFileName(
+        url: String, contentDisposition: String?, mimeType: String?
+    ): String? {
+        val lower = url.trim().lowercase()
+        if (!lower.startsWith("http://") && !lower.startsWith("https://")) {
+            return null
+        }
+        var name = dispositionFileName(contentDisposition)
+        if (name.isNullOrBlank()) {
+            val path = url.substringBefore('?').substringBefore('#')
+            name = path.substringAfterLast('/').takeIf { it.isNotBlank() }
+                ?.let { percentDecode(it) }
+        }
+        var clean = (name ?: "download")
+            .substringAfterLast('/').substringAfterLast('\\')
+            .filter { it.code >= 32 && it != '"' }
+            .trim().trimStart('.').trim()
+        if (clean.isEmpty()) clean = "download"
+        if (!clean.contains('.')) {
+            extensionForMime(mimeType)?.let { clean += "." + it }
+        }
+        // Keep the name a sane length for the Downloads folder.
+        if (clean.length > 120) {
+            val dot = clean.lastIndexOf('.')
+            clean = if (dot > 0 && clean.length - dot <= 10) {
+                clean.take(120 - (clean.length - dot)) + clean.substring(dot)
+            } else {
+                clean.take(120)
+            }
+        }
+        return clean
+    }
+
+    /** filename / filename* value from a Content-Disposition header. */
+    private fun dispositionFileName(header: String?): String? {
+        if (header.isNullOrBlank()) return null
+        // RFC 5987 form first: filename*=UTF-8''name%20here.pdf
+        val star = Regex(
+            "filename\\*\\s*=\\s*[^']*'[^']*'([^;]+)",
+            RegexOption.IGNORE_CASE
+        ).find(header)?.groupValues?.get(1)?.trim()
+        if (!star.isNullOrBlank()) return percentDecode(star.trim('"'))
+        val plain = Regex(
+            "filename\\s*=\\s*\"([^\"]*)\"|filename\\s*=\\s*([^;]+)",
+            RegexOption.IGNORE_CASE
+        ).find(header)
+        val value = plain?.groupValues?.get(1)?.takeIf { it.isNotBlank() }
+            ?: plain?.groupValues?.get(2)?.trim()
+        return value?.takeIf { it.isNotBlank() }
+    }
+
+    /** Percent-decodes a file name; broken escapes stay as written. */
+    private fun percentDecode(value: String): String {
+        if (!value.contains('%')) return value
+        val bytes = java.io.ByteArrayOutputStream()
+        var i = 0
+        while (i < value.length) {
+            val ch = value[i]
+            if (ch == '%' && i + 2 < value.length) {
+                val hex = value.substring(i + 1, i + 3).toIntOrNull(16)
+                if (hex != null) {
+                    bytes.write(hex)
+                    i += 3
+                    continue
+                }
+            }
+            bytes.write(ch.toString().toByteArray(Charsets.UTF_8))
+            i++
+        }
+        return String(bytes.toByteArray(), Charsets.UTF_8)
+    }
+
+    private fun extensionForMime(mimeType: String?): String? =
+        when (mimeType?.substringBefore(';')?.trim()?.lowercase()) {
+            "application/pdf" -> "pdf"
+            "image/png" -> "png"
+            "image/jpeg" -> "jpg"
+            "image/gif" -> "gif"
+            "image/webp" -> "webp"
+            "text/plain" -> "txt"
+            "text/csv" -> "csv"
+            "text/markdown" -> "md"
+            "application/json" -> "json"
+            "application/zip" -> "zip"
+            "audio/mpeg" -> "mp3"
+            "video/mp4" -> "mp4"
+            "application/msword" -> "doc"
+            "application/vnd.openxmlformats-officedocument" +
+                ".wordprocessingml.document" -> "docx"
+            "application/vnd.ms-excel" -> "xls"
+            "application/vnd.openxmlformats-officedocument" +
+                ".spreadsheetml.sheet" -> "xlsx"
+            else -> null
+        }
 
     // ---------- shape / one-hand helpers (v1.9) ----------
 

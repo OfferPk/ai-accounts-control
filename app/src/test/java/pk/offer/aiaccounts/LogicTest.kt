@@ -194,6 +194,59 @@ class LogicTest {
     }
 
     @Test
+    fun urlNormalizationCutsSpaceAtBothEndsAndKeepsFullPath() {
+        // Chief, 2026-12-23: space at both ends is cut automatically and
+        // a full link with its path is accepted whole.
+        assertEquals(
+            "https://gemini.google.com/app",
+            Logic.normalizeUrl("  https://gemini.google.com/app  ")
+        )
+        assertEquals(
+            "https://gemini.google.com/u/1/app",
+            Logic.normalizeUrl("\t\n https://gemini.google.com/u/1/app \r\n")
+        )
+        // Invisible paste junk (non-breaking space, zero-width, BOM).
+        assertEquals(
+            "https://gemini.google.com/app",
+            Logic.normalizeUrl("\u00A0\u200Bhttps://gemini.google.com/app\uFEFF\u00A0")
+        )
+        // Bare host with a path, and query + fragment kept whole.
+        assertEquals(
+            "https://gemini.google.com/u/1/app",
+            Logic.normalizeUrl(" gemini.google.com/u/1/app ")
+        )
+        assertEquals(
+            "https://gemini.google.com/app?hl=ur#top",
+            Logic.normalizeUrl(" https://gemini.google.com/app?hl=ur#top ")
+        )
+        assertEquals("", Logic.normalizeUrl(" \u00A0\u200B "))
+    }
+
+    @Test
+    fun urlNormalizationStillRefusesUnsafeFullLinks() {
+        // Path acceptance must not weaken the old safety rules.
+        assertNull(Logic.normalizeUrl(" http://gemini.google.com/app "))
+        assertNull(Logic.normalizeUrl(" https://user:secret@gemini.google.com/app "))
+        assertNull(Logic.normalizeUrl("not a link"))
+        assertNull(Logic.normalizeUrl("https://gemini .google.com/app"))
+        assertNull(Logic.normalizeUrl("javascript:alert(1)"))
+        // A Gemini path on another website still warns as foreign.
+        val lookAlike = account("g9").apply {
+            service = "Gemini"
+            url = " https://gemini.google.com.evil-example.com/app "
+        }
+        assertTrue(Logic.isForeignPresetLink(lookAlike))
+        val real = account("g10").apply {
+            service = "Gemini"
+            url = " https://gemini.google.com/u/1/app "
+        }
+        assertFalse(Logic.isForeignPresetLink(real))
+        assertEquals(
+            "https://gemini.google.com/u/1/app", Logic.openUrlFor(real)
+        )
+    }
+
+    @Test
     fun openUrlForOneButtonFlow() {
         val withLink = account("a1")
         assertEquals("https://claude.ai", Logic.openUrlFor(withLink))
@@ -1438,6 +1491,188 @@ class LogicTest {
             field.isAccessible = true
             assertTrue(field.name, (field.get(ur.army) as String).isNotBlank())
             assertTrue(field.name, (field.get(en.army) as String).isNotBlank())
+        }
+    }
+    // ---------- workspace (v1.30) ----------
+
+    @Test
+    fun profileNameStableUniqueAndSanitised() {
+        val id = "3f9a1c2e-1111-4222-8333-444455556666"
+        // Same id, same profile every time: rename keeps the login
+        // because the name comes from the id, never the display name.
+        assertEquals(Logic.profileNameFor(id), Logic.profileNameFor(id))
+        assertTrue(Logic.profileNameFor(id).startsWith("acct_"))
+        // Sanitised: only letters, digits and underscore.
+        assertTrue(
+            Logic.profileNameFor(id).all { it.isLetterOrDigit() || it == '_' }
+        )
+        assertTrue(
+            Logic.profileNameFor("a b/c:d.e").all {
+                it.isLetterOrDigit() || it == '_'
+            }
+        )
+        // Different accounts never share a profile, even when their
+        // ids sanitise to the same text.
+        assertTrue(Logic.profileNameFor("a-b") != Logic.profileNameFor("a_b"))
+        assertTrue(Logic.profileNameFor("a1") != Logic.profileNameFor("a2"))
+        assertTrue(Logic.profileNameFor("") != Logic.profileNameFor("x"))
+        // Very long ids stay a sane profile-name length.
+        assertTrue(Logic.profileNameFor("x".repeat(256)).length <= 64)
+    }
+
+    @Test
+    fun workspaceStartAccountOrder() {
+        val data = AppData(
+            accounts = mutableListOf(account("a1"), account("a2"), account("a3"))
+        )
+        // Picked agent first, then last workspace account, then first.
+        assertEquals("a2", Logic.workspaceStartAccount(data, "a2", "a3")?.id)
+        assertEquals("a3", Logic.workspaceStartAccount(data, null, "a3")?.id)
+        assertEquals("a1", Logic.workspaceStartAccount(data, null, null)?.id)
+        // A deleted pick/last never sticks: fall through honestly.
+        assertEquals("a3", Logic.workspaceStartAccount(data, "gone", "a3")?.id)
+        assertEquals("a1", Logic.workspaceStartAccount(data, "gone", "gone")?.id)
+        assertNull(Logic.workspaceStartAccount(AppData(), "a1", "a1"))
+    }
+
+    @Test
+    fun pendingPromptPicksFreshestPendingOnly() {
+        val data = AppData(
+            accounts = mutableListOf(account("a1"), account("a2")),
+            commands = mutableListOf(
+                command("c1", "a1", now - 3000),
+                command("c2", "a1", now - 1000),
+                command("c3", "a1", now, CommandStatus.RUNNING),
+                command("c4", "a2", now + 1000)
+            )
+        )
+        // Freshest PENDING of this account; running and other
+        // accounts' work never copied by mistake.
+        assertEquals("c2", Logic.pendingPromptFor(data, "a1")?.id)
+        assertEquals("c4", Logic.pendingPromptFor(data, "a2")?.id)
+        assertNull(Logic.pendingPromptFor(data, "nobody"))
+        val doneOnly = AppData(
+            commands = mutableListOf(
+                command("c9", "a1", now, CommandStatus.DONE)
+            )
+        )
+        assertNull(Logic.pendingPromptFor(doneOnly, "a1"))
+    }
+
+    @Test
+    fun downloadFileNameGuessesLikeABrowser() {
+        // Content-Disposition wins, quoted and RFC 5987 forms.
+        assertEquals(
+            "report.pdf",
+            Logic.downloadFileName(
+                "https://example.com/files/123",
+                "attachment; filename=\"report.pdf\"", "application/pdf"
+            )
+        )
+        assertEquals(
+            "my report.pdf",
+            Logic.downloadFileName(
+                "https://example.com/files/123",
+                "attachment; filename*=UTF-8''my%20report.pdf",
+                "application/pdf"
+            )
+        )
+        // Else the last part of the link, query cut, escapes decoded.
+        assertEquals(
+            "sheet 1.xlsx",
+            Logic.downloadFileName(
+                "https://example.com/a/sheet%201.xlsx?token=abc#x",
+                null, null
+            )
+        )
+        // No name anywhere: honest fallback with a mime extension.
+        assertEquals(
+            "download.pdf",
+            Logic.downloadFileName(
+                "https://example.com/", null, "application/pdf"
+            )
+        )
+        assertEquals(
+            "download",
+            Logic.downloadFileName(
+                "https://example.com/", null, "application/octet-stream"
+            )
+        )
+        // Extension added from mime only when the name has none.
+        assertEquals(
+            "photo.jpg",
+            Logic.downloadFileName(
+                "https://example.com/photo", null, "image/jpeg"
+            )
+        )
+        assertEquals(
+            "photo.png",
+            Logic.downloadFileName(
+                "https://example.com/photo.png", null, "image/jpeg"
+            )
+        )
+    }
+
+    @Test
+    fun downloadFileNameRefusesBlobDataAndStripsPaths() {
+        // blob:/data: cannot go to DownloadManager: null, so the
+        // workspace says so instead of faking a download.
+        assertNull(Logic.downloadFileName("blob:https://x/1", null, null))
+        assertNull(Logic.downloadFileName("data:text/plain,hi", null, null))
+        assertNull(Logic.downloadFileName("", null, null))
+        assertNull(Logic.downloadFileName("file:///sdcard/x", null, null))
+        // A hostile name cannot escape the Downloads folder.
+        assertEquals(
+            "passwd",
+            Logic.downloadFileName(
+                "https://example.com/x",
+                "attachment; filename=\"../../etc/passwd\"", null
+            )
+        )
+        assertEquals(
+            "evil.txt",
+            Logic.downloadFileName(
+                "https://example.com/x",
+                "attachment; filename=\"..\\..\\evil.txt\"", null
+            )
+        )
+    }
+
+    @Test
+    fun updateUrlIsLatestGitHubRelease() {
+        assertEquals(
+            "https://github.com/OfferPk/ai-accounts-control/releases/latest",
+            Logic.UPDATE_URL
+        )
+        // The update link itself passes the app's own link rules.
+        assertEquals(Logic.UPDATE_URL, Logic.normalizeUrl(Logic.UPDATE_URL))
+    }
+
+    @Test
+    fun v130WorkspaceTextsExistInBothLanguages() {
+        val ur = AllTexts.urdu
+        val en = AllTexts.english
+        val pairs = listOf(
+            ur.workspaceTitle to en.workspaceTitle,
+            ur.workspaceLogoutBody to en.workspaceLogoutBody,
+            ur.workspaceOldWebViewBody to en.workspaceOldWebViewBody,
+            ur.workspaceNoPending to en.workspaceNoPending,
+            ur.checkForUpdates to en.checkForUpdates
+        )
+        for ((urduText, englishText) in pairs) {
+            assertTrue(urduText.isNotBlank())
+            assertTrue(englishText.isNotBlank())
+            assertTrue(urduText != englishText)
+        }
+        // Every workspace text exists in both languages, none blank.
+        // Its own class, like ArmyTexts, for the JVM argument limit.
+        val fields = ur.workspace.javaClass.declaredFields
+            .filter { it.type == String::class.java }
+        assertEquals(24, fields.size)
+        for (field in fields) {
+            field.isAccessible = true
+            assertTrue(field.name, (field.get(ur.workspace) as String).isNotBlank())
+            assertTrue(field.name, (field.get(en.workspace) as String).isNotBlank())
         }
     }
 }

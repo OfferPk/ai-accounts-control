@@ -33,6 +33,8 @@ import android.widget.Spinner
 import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
+import androidx.webkit.ProfileStore
+import androidx.webkit.WebViewFeature
 import java.io.File
 import pk.offer.aiaccounts.core.Account
 import pk.offer.aiaccounts.core.ActivityKind
@@ -55,9 +57,12 @@ import java.util.Locale
 /**
  * AI Accounts Control — one place for all of babar's AI accounts.
  *
- * No hosting, no server, no INTERNET permission in this app at all: opening a
- * service hands the link to the phone's browser/app, where babar logs in and
- * approves permission himself. Passwords are never asked for or stored.
+ * No hosting and no server. Since v1.30 the app holds exactly one
+ * permission, INTERNET, for the Workspace: each account logs in once
+ * inside the app in its own WebView profile and the login stays only
+ * on this phone. The app never reads, writes or backs up a password
+ * or a session cookie; babar logs in and approves permission himself.
+ * Opening a service in the phone browser/app works exactly as before.
  * Credit is a manual note; the app cannot read a website's quota.
  */
 class MainActivity : Activity() {
@@ -120,6 +125,12 @@ class MainActivity : Activity() {
     /** Search box currently on screen, so focus survives a repaint. */
     private var activeSearchBox: EditText? = null
     private var lastResumeSignature: String? = null
+    /** Exact data JSON this screen last loaded or saved, so a change
+     *  made by the Workspace while this screen was away is reloaded
+     *  instead of being overwritten by the next save here. */
+    private var lastKnownDataJson: String? = null
+    /** Double-tap guard for launching the Workspace (memory only). */
+    private var lastWorkspaceLaunchAtMs = 0L
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -144,6 +155,19 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         if (!::root.isInitialized) return
+        // The Workspace (v1.30) writes the same shared data: last
+        // opened, activity, logout state. Reload it here so this
+        // screen shows the truth and never overwrites it on save.
+        val storedJson = prefs().getString("data", null)
+        if (storedJson != lastKnownDataJson) {
+            val parsed = storedJson?.let { Store.parseReport(it)?.data }
+            if (parsed != null) {
+                data = parsed
+                lastKnownDataJson = storedJson
+                render(restoreKeyboard = true)
+                return
+            }
+        }
         // Repaint only when something changed by itself while away (a
         // credit mark whose time passed, the backup reminder, an undo
         // slot expiring, a new day). Otherwise coming back from the
@@ -198,6 +222,7 @@ class MainActivity : Activity() {
                 if (p.getBoolean("dark", true)) "dark" else "light"
             } else "system"
         val json = p.getString("data", null)
+        lastKnownDataJson = json
         data = if (json.isNullOrBlank()) {
             AppData()
         } else {
@@ -223,12 +248,10 @@ class MainActivity : Activity() {
      * faster to write); only the backup file babar keeps is pretty.
      */
     private fun save(): Boolean {
+        val json = Store.toJson(data, System.currentTimeMillis(), pretty = false)
         val ok = try {
             prefs().edit()
-                .putString(
-                    "data",
-                    Store.toJson(data, System.currentTimeMillis(), pretty = false)
-                )
+                .putString("data", json)
                 .putString("lang", if (urdu) "ur" else "en")
                 .putString("theme", themeChoice)
                 .putBoolean("dark", dark)
@@ -236,7 +259,7 @@ class MainActivity : Activity() {
         } catch (e: Exception) {
             false
         }
-        if (!ok) toast(t.saveFailed)
+        if (ok) lastKnownDataJson = json else toast(t.saveFailed)
         return ok
     }
 
@@ -722,6 +745,7 @@ class MainActivity : Activity() {
         root.addView(bottomBar)
         addNavButton(t.dashboard, Tab.DASHBOARD)
         addNavButton(t.commands, Tab.COMMANDS)
+        addWorkspaceNavButton()
         addNavButton(t.activity, Tab.ACTIVITY)
         addNavButton(t.settings, Tab.SETTINGS)
 
@@ -756,7 +780,7 @@ class MainActivity : Activity() {
         val selected = tab == target
         val b = Button(this).apply {
             text = label
-            textSize = 13.5f
+            textSize = 12.5f
             isAllCaps = false
             minHeight = dp(52)
             minWidth = 0
@@ -776,6 +800,62 @@ class MainActivity : Activity() {
         val lp = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         lp.marginEnd = dp(6)
         bottomBar.addView(b, lp)
+    }
+
+    /**
+     * Bottom-nav Workspace (v1.30): opens the picked agent, else the
+     * last workspace account, else the first account. No account at
+     * all is told honestly instead of opening an empty screen.
+     */
+    private fun addWorkspaceNavButton() {
+        val b = Button(this).apply {
+            text = t.workspaceTitle
+            textSize = 12.5f
+            isAllCaps = false
+            minHeight = dp(52)
+            minWidth = 0
+            minimumWidth = 0
+            setPadding(dp(2), dp(4), dp(2), dp(4))
+            background = rounded(pal.card, pal.cardEdge)
+            setTextColor(pal.text)
+            setOnClickListener {
+                val account = Logic.workspaceStartAccount(
+                    data, selectedAgentId,
+                    prefs().getString("last_workspace_account", null)
+                )
+                if (account == null) toast(t.workspaceNoAccount)
+                else openWorkspace(account)
+            }
+        }
+        val lp = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        lp.marginEnd = dp(6)
+        bottomBar.addView(b, lp)
+    }
+
+    /**
+     * Opens one account in the Workspace. A missing link is told
+     * here so the workspace never opens blank; the foreign-preset
+     * warning is shown inside the workspace before load, same rule
+     * as the browser flow, which itself is unchanged.
+     */
+    private fun openWorkspace(account: Account) {
+        if (Logic.openUrlFor(account) == null) {
+            toast(t.noLink)
+            return
+        }
+        val nowMs = System.currentTimeMillis()
+        if (nowMs - lastWorkspaceLaunchAtMs < 1200L) return
+        lastWorkspaceLaunchAtMs = nowMs
+        try {
+            startActivity(
+                Intent(this, WorkspaceActivity::class.java).putExtra(
+                    WorkspaceActivity.EXTRA_ACCOUNT_ID, account.id
+                )
+            )
+        } catch (e: Exception) {
+            lastWorkspaceLaunchAtMs = 0L
+            toast(t.cannotOpen)
+        }
     }
 
     // ---------- dashboard ----------
@@ -982,6 +1062,10 @@ class MainActivity : Activity() {
         card.addView(spacer(10))
         card.addView(row(
             button(t.openService, primary = true) { openAccount(account) },
+            button(t.workspaceTitle) { openWorkspace(account) }
+        ))
+        card.addView(spacer(6))
+        card.addView(row(
             button(t.command) { showCommandDialog(account) },
             button(t.edit) { showAccountDialog(account, null) }
         ))
@@ -1514,12 +1598,16 @@ class MainActivity : Activity() {
         card.addView(spacer(10))
         card.addView(row(
             button(t.openService, primary = true) { openAccount(account) },
-            button(t.command) { showCommandDialog(account) },
-            button(t.changeState) { showStateDialog(account) }
+            button(t.workspaceTitle) { openWorkspace(account) },
+            button(t.command) { showCommandDialog(account) }
         ))
         card.addView(spacer(6))
         card.addView(row(
-            button(t.edit) { showAccountDialog(account, null) },
+            button(t.changeState) { showStateDialog(account) },
+            button(t.edit) { showAccountDialog(account, null) }
+        ))
+        card.addView(spacer(6))
+        card.addView(row(
             button(if (creditLowNow) t.creditOkMark else t.creditLowMark, danger = creditLowNow) {
                 if (creditLowNow) {
                     account.creditLow = false
@@ -3728,6 +3816,18 @@ class MainActivity : Activity() {
                 13.5f, pal.muted
             )
         )
+        about.addView(spacer(6))
+        about.addView(text(t.checkForUpdatesBody, 13.5f, pal.muted))
+        about.addView(spacer(10))
+        about.addView(button(t.checkForUpdates, primary = true) {
+            try {
+                startActivity(
+                    Intent(Intent.ACTION_VIEW, Uri.parse(Logic.UPDATE_URL))
+                )
+            } catch (e: Exception) {
+                toast(t.cannotOpen)
+            }
+        })
         content.addView(about)
 
         content.addView(button(t.deleteAll, danger = true) {
@@ -3735,6 +3835,12 @@ class MainActivity : Activity() {
                 .setTitle(t.deleteAllTitle)
                 .setMessage(t.deleteAllBody)
                 .setPositiveButton(t.delete) { _, _ ->
+                    // Workspace logins belong to these accounts: an
+                    // explicit delete-all removes their profiles too,
+                    // so no login is left behind on the phone.
+                    val profileNames = data.accounts.map {
+                        Logic.profileNameFor(it.id)
+                    }
                     data = AppData()
                     search = ""
                     commandSearch = ""
@@ -3748,6 +3854,24 @@ class MainActivity : Activity() {
                         // must not come back, and an old backup time would
                         // hide the reminder for the new data.
                         undoCache.clear()
+                        if (WebViewFeature.isFeatureSupported(
+                                WebViewFeature.MULTI_PROFILE
+                            )
+                        ) {
+                            try {
+                                val store = ProfileStore.getInstance()
+                                for (name in profileNames) {
+                                    try {
+                                        store.deleteProfile(name)
+                                    } catch (e: Exception) {
+                                        // Already gone is fine.
+                                    }
+                                }
+                            } catch (e: Exception) {
+                                // Data is already erased; a profile
+                                // failure must not crash Settings.
+                            }
+                        }
                         selectedAgentId = null
                         activityProject = null
                         prefs().edit()
@@ -3758,6 +3882,7 @@ class MainActivity : Activity() {
                             .remove("deleted_account_undo").remove("deleted_account_at")
                             .remove("deleted_command_undo").remove("deleted_command_at")
                             .remove("last_backup_at")
+                            .remove("last_workspace_account")
                             .remove("backup_reminder_snooze_until")
                             .commit()
                         toast(t.deleted)

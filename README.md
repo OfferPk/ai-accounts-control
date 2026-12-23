@@ -2,9 +2,11 @@
 
 (AI Accounts Control — same app, same signing key, installs over the old version.)
 
-سارے ایجنٹ ایک جگہ: اوپر کالی پٹی میں ہر ایجنٹ، مشن کنٹرول، حوالگی، اور سرگرمی کی فہرست۔
+سارے ایجنٹ ایک جگہ: اوپر کالی پٹی میں ہر ایجنٹ، مشن کنٹرول، حوالگی، سرگرمی کی فہرست اور ورک اسپیس — ہر اکاؤنٹ کی لاگ اِن حالت الگ، صرف اسی فون میں، ایک دباؤ سے اکاؤنٹ بدلیں۔
 All your agents in one place: every agent on the dark rail at the top,
-Mission Control, Handoff, and the activity feed.
+Mission Control, Handoff, the activity feed, and the Workspace — each
+account keeps its own separate login, only on this phone, and one tap
+switches account.
 
 Android app for keeping track of many AI service accounts (Claude, Gemini,
 ChatGPT, or any service you add yourself): which are ON, which are open,
@@ -22,6 +24,20 @@ so a new version installs over the old one and your data stays.
 
 ## What it does
 
+- Workspace (v1.30): log in to each account once inside the app.
+  Every account has its own separate WebView profile, so Muse 1,
+  Muse 2 and Muse 3 never mix and never log each other out, and the
+  login is still there after the app is closed and opened again.
+  One tap on the top rail switches account. Back, reload, copy the
+  pending task, log out only this account, open in the browser, file
+  upload, download to Downloads and paste all work inside. The app
+  never reads, writes or backs up a password or a session cookie;
+  the login stays only on this phone and is never in a backup. If
+  the phone's Android System WebView is too old for separate
+  profiles, the app says so clearly and asks you to update it from
+  the Play Store, with a browser fallback — it never silently mixes
+  logins in one shared profile. Renaming an account keeps its login.
+  Deleting all data in Settings also deletes the workspace logins.
 - Army rail: Add Agent first (Muse is the first service), then every
   agent as a round initial with a green (ready), yellow (credit low) or
   red (resting) ring, name and role (Commander, ISP, Music, Scraper, QA,
@@ -54,6 +70,9 @@ so a new version installs over the old one and your data stays.
   ON but Closed until you log in yourself.
 - Add / edit / delete accounts. Services: Muse (first), Claude, Gemini, ChatGPT, Copilot,
   Perplexity, DeepSeek, Grok, Meta AI — or write your own service and link.
+- Service links: space at both ends is cut automatically when you paste,
+  and a full link with its path is kept whole, e.g.
+  https://gemini.google.com/u/1/app. Only https links are accepted.
 - Share out many tasks at once: write one task per line and share them
   with the Auto-Pick squad or hand-picked agents by role (each line
   becomes that agent's role prompt), or use the old way among all ready
@@ -69,7 +88,11 @@ so a new version installs over the old one and your data stays.
   (1 hour, 3 hours, tonight, tomorrow morning) and the mark clears itself
   when that time passes. The card shows how long is left.
 - One tap opens the service website/app so you log in and approve
-  permission yourself.
+  permission yourself. This browser flow is unchanged beside the
+  Workspace.
+- Settings has a Check for Updates button that opens the latest
+  GitHub release page; install the new APK over the old app and your
+  data and workspace logins stay.
 - Recent activity list, search and filters, salees Urdu + English,
   dark/light, one-hand use, laid out by code measurement for small
   (360px) screens — phone test still pending, so no clean-screen claim yet.
@@ -99,19 +122,27 @@ so a new version installs over the old one and your data stays.
 
 ## Honest limits — اہم اطلاع
 
-- **Passwords are never stored.** The app never asks for one. You log in
-  yourself in the service's own website or app.
+- **Passwords are never seen or stored.** The app never asks for one
+  and never reads a session cookie. In the Workspace you log in
+  yourself on the service's own page; that login is kept by the
+  phone's WebView system, separately per account, only on this
+  phone, and never goes into a backup.
 - **The app cannot read a website's credit or limit.** The credit note and
   the "credit low" mark and its return time are written by you, by hand.
-- **No hosting, no server.** Code and APK come from GitHub; all data stays
-  only on your phone. The app does not even request the INTERNET
-  permission — CI fails the build if it ever appears.
+- **No hosting, no server.** Code and APK come from GitHub; all data
+  stays only on your phone. Since v1.30 the app requests exactly one
+  permission, INTERNET, so Workspace pages can load — CI fails the
+  build if any other permission appears, or if INTERNET goes missing.
+  A download that needs your login may land on a login page instead,
+  because the app never reads cookies to attach them; open that file
+  in the browser instead.
 - **Deleting the app or changing phone erases the data**, because it lives
   only on this phone. Keep a backup file somewhere else too.
 
 ## Build
 
-Native Kotlin, framework only (no AndroidX/Compose), minSdk 26.
+Native Kotlin, framework UI (no Compose) plus one AndroidX library,
+androidx.webkit, for per-account WebView profiles; minSdk 26.
 GitHub Actions runs the unit tests and builds the signed APK on every PR;
 a `v*` tag publishes the release.
 

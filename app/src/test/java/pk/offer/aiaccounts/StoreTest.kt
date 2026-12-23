@@ -40,6 +40,18 @@ class StoreTest {
     }
 
     @Test
+    fun importCutsSpaceAroundLinkAndKeepsFullPath() {
+        // Same link rule on import as in the form (Chief, 2026-12-23).
+        val data = sample()
+        data.accounts[1].url = "  https://gemini.google.com/u/1/app  "
+        val restored = Store.fromJson(Store.toJson(data, 9999L))
+        assertTrue(restored != null)
+        assertEquals(
+            "https://gemini.google.com/u/1/app", restored!!.accounts[1].url
+        )
+    }
+
+    @Test
     fun backupRoundTripKeepsEverythingIncludingUrdu() {
         val json = Store.toJson(sample(), 9999L)
         val restored = Store.fromJson(json)
@@ -428,5 +440,23 @@ class StoreTest {
         assertEquals(ProjectKind.GENERAL, report.data.accounts[0].project)
         assertEquals(ProjectKind.GENERAL, report.data.commands[0].project)
         assertEquals(ActivityKind.WORK, report.data.activity[0].kind)
+    }
+    @Test
+    fun backupJsonHasNoLoginSecrets() {
+        // v1.30 Workspace logins live in WebView profiles on the
+        // phone only. The backup (same JSON as on-phone storage)
+        // must never carry a cookie, password, session or profile:
+        // schema unchanged, info and prompts only.
+        val json = Store.toJson(sample(), 9999L).lowercase()
+        for (word in listOf(
+            "cookie", "password", "session", "token", "profile"
+        )) {
+            assertFalse("backup must not contain " + word, json.contains(word))
+        }
+        assertTrue(json.contains("\"schema\": 1") || json.contains("\"schema\":1"))
+        // And it still round-trips exactly as before.
+        val restored = Store.fromJson(Store.toJson(sample(), 9999L))!!
+        assertEquals(2, restored.accounts.size)
+        assertEquals(2, restored.commands.size)
     }
 }

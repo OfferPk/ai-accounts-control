@@ -22,10 +22,12 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Privacy guard - zero permissions in manifest
+      - name: Privacy guard - exactly INTERNET permission in manifest
         run: |
-          if grep -E '<uses-permission' app/src/main/AndroidManifest.xml; then
-            echo "A permission was found - this app must request none at all"
+          PERMS=$(grep -oE '<uses-permission[^>]*android:name="[^"]+"' app/src/main/AndroidManifest.xml | grep -oE 'android:name="[^"]+"' | cut -d'"' -f2 || true)
+          echo "manifest permissions: $PERMS"
+          if [ "$PERMS" != "android.permission.INTERNET" ]; then
+            echo "Manifest must request exactly one permission, INTERNET (v1.30 Workspace) - failing"
             exit 1
           fi
 
@@ -57,12 +59,14 @@ jobs:
       - name: Build signed release APK
         run: ./gradlew assembleRelease --stacktrace
 
-      - name: Verify built APK requests zero permissions
+      - name: Verify built APK requests exactly INTERNET permission
         run: |
           AAPT2=$(find "$ANDROID_HOME/build-tools" -name aapt2 | sort -V | tail -1)
           "$AAPT2" dump permissions app/build/outputs/apk/release/app-release.apk | tee /tmp/permissions.txt
-          if grep -E '^uses-permission' /tmp/permissions.txt; then
-            echo "Built APK requests a permission - failing"
+          PERMS=$(grep -E '^uses-permission' /tmp/permissions.txt | grep -oE "name='[^']+'" | cut -d"'" -f2 || true)
+          echo "built APK permissions: $PERMS"
+          if [ "$PERMS" != "android.permission.INTERNET" ]; then
+            echo "Built APK must request exactly one permission, INTERNET (v1.30 Workspace) - failing"
             exit 1
           fi
 
@@ -142,12 +146,17 @@ jobs:
           grep -q "E: application" /tmp/manifest.txt
           grep -q "E: activity" /tmp/manifest.txt
           grep -q "pk.offer.aiaccounts" /tmp/manifest.txt
-          if grep -q "uses-permission" /tmp/manifest.txt; then
-            echo "Built manifest requests a permission - failing"
+          PERM_COUNT=$(grep -c "E: uses-permission" /tmp/manifest.txt || true)
+          if [ "$PERM_COUNT" != "1" ]; then
+            echo "Built manifest must have exactly one uses-permission entry, found $PERM_COUNT - failing"
+            exit 1
+          fi
+          if ! grep -q "android.permission.INTERNET" /tmp/manifest.txt; then
+            echo "Built manifest permission is not INTERNET - failing"
             exit 1
           fi
           echo "OK: zipalign 4, resources.arsc Stored and aligned, manifest entries verified"
-          echo "::notice title=APK alignment::zipalign -c 4 OK, resources.arsc Stored and 4-byte aligned, manifest entries OK, zero permissions"
+          echo "::notice title=APK alignment::zipalign -c 4 OK, resources.arsc Stored and 4-byte aligned, manifest entries OK, INTERNET-only permission"
 
       - name: Publish GitHub release
         env:
@@ -161,7 +170,7 @@ jobs:
             exit 1
           fi
           cp app/build/outputs/apk/release/app-release.apk "ai-accounts-control-v$VN.apk"
-          NOTES="اے آئی اکاؤنٹس کنٹرول v$VN (versionCode $VC) — سارے اے آئی اکاؤنٹس ایک جگہ: ڈیش بورڈ، حالت، کمانڈ، کریڈٹ نوٹ اور حالیہ سرگرمی۔ ڈیٹا صرف فون میں، کوئی ہوسٹنگ نہیں، پاس ورڈ کبھی محفوظ نہیں ہوتا۔ AI Accounts Control v$VN: all your AI accounts in one place — dashboard, state, commands, credit notes, recent activity. Data stays on the phone, no hosting, passwords are never stored. APK ڈاؤن لوڈ کر کے انسٹال کریں۔"
+          NOTES="اے آئی اکاؤنٹس کنٹرول v$VN (versionCode $VC) — سارے اے آئی اکاؤنٹس ایک جگہ: ڈیش بورڈ، حالت، کمانڈ، کریڈٹ نوٹ، حالیہ سرگرمی اور ورک اسپیس — ہر اکاؤنٹ کی لاگ اِن حالت الگ اور صرف فون میں، ایک دباؤ سے اکاؤنٹ بدلیں۔ کوئی ہوسٹنگ نہیں، پاس ورڈ ایپ کبھی نہیں دیکھتی اور کبھی محفوظ نہیں کرتی۔ AI Accounts Control v$VN: all your AI accounts in one place — dashboard, state, commands, credit notes, recent activity and Workspace — each account keeps its own separate login only on this phone, switch with one tap. No hosting; the app never sees or stores a password. APK ڈاؤن لوڈ کر کے انسٹال کریں۔"
           if gh release view "$TAG" --json assets --jq '.assets[].name' 2>/dev/null | grep -qx "ai-accounts-control-v$VN.apk"; then
             echo "Release $TAG already has this APK asset - refusing to overwrite it"
             exit 1

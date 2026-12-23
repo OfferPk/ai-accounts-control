@@ -9,18 +9,33 @@ Muse Army Command Center (AI Accounts Control) stores everything only on your ph
   it is never stored.
 - Credit notes and "credit low" marks that you write yourself.
 - A recent-activity list (last 200 entries).
+- Workspace logins (v1.30): when you log in to an account inside the
+  app, that login is kept by the phone's WebView system in a
+  separate profile per account, only on this phone, so accounts
+  never mix and the login survives closing the app. The app itself
+  never reads, writes or backs up a password or a session cookie.
+  Logging out an account deletes only that account's profile;
+  deleting all data in Settings deletes every workspace login too.
 
 What it never does:
 
-- It never asks for, sees, or stores a password, cookie or token. Login and permission
-  approval happen in the service's own website/app, by you.
+- It never asks for, sees, or stores a password, cookie or token.
+  Login and permission approval happen on the service's own page —
+  inside the Workspace or in your browser — by you. There is no
+  auto-login and no scraping.
 - It cannot read any website's credit, quota or limit. Credit information
   is only your own manual note.
-- It has no server and no hosting, and it does not request the INTERNET
-  permission at all, so data cannot leave the phone through the app.
+- It has no server and no hosting. Since v1.30 it requests exactly
+  one permission, INTERNET, so Workspace pages can load; no other
+  permission is requested, and CI fails the build if that changes.
+  Your account names, commands and notes are never sent anywhere by
+  the app; Workspace pages talk only to the service you open.
 - Backup files contain account names, commands and notes (never a
-  password). A backup leaves the phone only when you share/save it
-  yourself — keep it somewhere safe.
+  password, cookie or Workspace login). A backup leaves the phone
+  only when you share/save it yourself — keep it somewhere safe.
+  Restoring a backup on the same phone reconnects each account with
+  its workspace login already on that phone; on a new phone you log
+  in again yourself.
 - The most recently deleted account and the most recently deleted
   command are each kept on the phone for 30 days so they can be brought
   back from the dashboard; deleting all data clears these undo copies

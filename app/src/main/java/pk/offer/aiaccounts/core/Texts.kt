@@ -224,7 +224,8 @@ data class Texts(
     val doneTotal: String,
     val bulkQuickCount: String,
     val moreAccounts: String,
-    val army: ArmyTexts
+    val army: ArmyTexts,
+    val workspace: WorkspaceTexts
 ) {
     // v1.20 army texts live in ArmyTexts: one constructor with all
     // 275 strings would pass the JVM 255-argument limit and the class
@@ -283,6 +284,34 @@ data class Texts(
     val bulkModeOld: String get() = army.bulkModeOld
     val bulkSquadHint: String get() = army.bulkSquadHint
     val close: String get() = army.close
+
+    // v1.30 workspace texts live in WorkspaceTexts, same reason as
+    // ArmyTexts: the JVM 255-argument constructor limit.
+    val workspaceTitle: String get() = workspace.workspaceTitle
+    val workspaceBack: String get() = workspace.workspaceBack
+    val workspaceReload: String get() = workspace.workspaceReload
+    val workspaceCopyPending: String get() = workspace.workspaceCopyPending
+    val workspaceNoPending: String get() = workspace.workspaceNoPending
+    val workspacePromptCopied: String get() = workspace.workspacePromptCopied
+    val workspaceLogout: String get() = workspace.workspaceLogout
+    val workspaceLogoutTitle: String get() = workspace.workspaceLogoutTitle
+    val workspaceLogoutBody: String get() = workspace.workspaceLogoutBody
+    val workspaceLoggedOut: String get() = workspace.workspaceLoggedOut
+    val workspaceOpenBrowser: String get() = workspace.workspaceOpenBrowser
+    val workspaceOldWebViewTitle: String get() = workspace.workspaceOldWebViewTitle
+    val workspaceOldWebViewBody: String get() = workspace.workspaceOldWebViewBody
+    val workspaceUpdateWebView: String get() = workspace.workspaceUpdateWebView
+    val workspaceNoAccount: String get() = workspace.workspaceNoAccount
+    val workspaceDownloadStarted: String get() = workspace.workspaceDownloadStarted
+    val workspaceDownloadFailed: String get() = workspace.workspaceDownloadFailed
+    val workspaceDownloadUnsupported: String
+        get() = workspace.workspaceDownloadUnsupported
+    val workspaceActOpened: String get() = workspace.workspaceActOpened
+    val workspaceActLogout: String get() = workspace.workspaceActLogout
+    val workspaceLoadFailed: String get() = workspace.workspaceLoadFailed
+    val workspaceAccountGone: String get() = workspace.workspaceAccountGone
+    val checkForUpdates: String get() = workspace.checkForUpdates
+    val checkForUpdatesBody: String get() = workspace.checkForUpdatesBody
 }
 
 /** v1.20 Muse Army texts, Urdu and English like [Texts]. */
@@ -343,6 +372,34 @@ data class ArmyTexts(
     val close: String
 )
 
+/** v1.30 Workspace texts, Urdu and English like [Texts]. */
+data class WorkspaceTexts(
+    val workspaceTitle: String,
+    val workspaceBack: String,
+    val workspaceReload: String,
+    val workspaceCopyPending: String,
+    val workspaceNoPending: String,
+    val workspacePromptCopied: String,
+    val workspaceLogout: String,
+    val workspaceLogoutTitle: String,
+    val workspaceLogoutBody: String,
+    val workspaceLoggedOut: String,
+    val workspaceOpenBrowser: String,
+    val workspaceOldWebViewTitle: String,
+    val workspaceOldWebViewBody: String,
+    val workspaceUpdateWebView: String,
+    val workspaceNoAccount: String,
+    val workspaceDownloadStarted: String,
+    val workspaceDownloadFailed: String,
+    val workspaceDownloadUnsupported: String,
+    val workspaceActOpened: String,
+    val workspaceActLogout: String,
+    val workspaceLoadFailed: String,
+    val workspaceAccountGone: String,
+    val checkForUpdates: String,
+    val checkForUpdatesBody: String
+)
+
 object AllTexts {
     val urdu = Texts(
         appName = "میوز آرمی کمانڈ سینٹر",
@@ -399,7 +456,7 @@ object AllTexts {
         customService = "اپنی سروس لکھیں",
         customServiceHint = "سروس کا نام",
         serviceLink = "سروس کا لنک",
-        serviceLinkHint = "https://…",
+        serviceLinkHint = "https://gemini.google.com/app",
         creditNoteHint = "جیسے: کریڈٹ آدھا رہ گیا، کل دوبارہ ملے گا",
         creditLowCheck = "کریڈٹ کم ہے، اس پر نیا کام نہ دیں",
         accountOnCheck = "اکاؤنٹ آن ہے",
@@ -407,7 +464,7 @@ object AllTexts {
         save = "محفوظ کریں",
         cancel = "منسوخ کریں",
         nameRequired = "نام لکھنا ضروری ہے۔",
-        linkInvalid = "لنک درست نہیں۔ ویب سائٹ کا نام جیسے claude.ai یا https والا مکمل لنک لکھیں، یا خالی چھوڑ دیں۔",
+        linkInvalid = "لنک درست نہیں۔ ویب سائٹ کا نام جیسے claude.ai یا https والا مکمل لنک جیسے https://gemini.google.com/app لکھیں، یا خالی چھوڑ دیں۔ آگے پیچھے کی خالی جگہ خود کٹ جاتی ہے۔",
         accountSaved = "اکاؤنٹ محفوظ ہو گیا۔",
         accountDeleted = "اکاؤنٹ حذف ہو گیا۔",
         deleteAccountTitle = "اکاؤنٹ حذف کریں؟",
@@ -438,7 +495,7 @@ object AllTexts {
         dark = "تاریک",
         light = "روشن",
         backupTitle = "بیک اپ",
-        backupBody = "بیک اپ میں اکاؤنٹ کے نام، کمانڈ اور نوٹ ہوتے ہیں۔ پاس ورڈ کبھی نہیں ہوتا، کیونکہ ایپ پاس ورڈ رکھتی ہی نہیں۔ بیک اپ اپنے پاس محفوظ رکھیں۔",
+        backupBody = "بیک اپ میں اکاؤنٹ کے نام، کمانڈ اور نوٹ ہوتے ہیں۔ پاس ورڈ اور ورک اسپیس کی لاگ اِن حالت کبھی نہیں ہوتی، کیونکہ ایپ پاس ورڈ رکھتی ہی نہیں اور لاگ اِن صرف اسی فون میں رہتی ہے۔ بیک اپ اپنے پاس محفوظ رکھیں۔",
         exportShare = "بیک اپ بھیجیں",
         exportFile = "فائل میں محفوظ کریں",
         importFile = "بیک اپ واپس لائیں",
@@ -448,7 +505,7 @@ object AllTexts {
         importInvalid = "یہ فائل اس ایپ کا درست بیک اپ نہیں۔ موجودہ ڈیٹا محفوظ ہے۔",
         exportDone = "بیک اپ محفوظ ہو گیا۔",
         honestyTitle = "اہم اطلاع",
-        honestyBody = "یہ ایپ پاس ورڈ کبھی نہیں رکھتی۔ لاگ ان اور اجازت آپ خود سروس کی ویب سائٹ یا ایپ میں دیتے ہیں۔\n\nیہ ایپ کسی ویب سائٹ کا کریڈٹ یا حد خود نہیں پڑھ سکتی۔ کریڈٹ کا نوٹ اور ”کریڈٹ کم ہے“ کا نشان آپ خود لکھتے ہیں۔\n\nتمام ڈیٹا صرف اسی فون میں رہتا ہے۔ کوئی سرور اور کوئی ہوسٹنگ نہیں۔",
+        honestyBody = "یہ ایپ پاس ورڈ کبھی نہیں دیکھتی اور کبھی نہیں رکھتی۔ ورک اسپیس میں ہر اکاؤنٹ کی لاگ اِن حالت الگ اور صرف اسی فون میں رہتی ہے، تاکہ ایپ بند کر کے کھولنے پر بھی لاگ اِن بچا رہے۔ لاگ اِن اور اجازت آپ خود دیتے ہیں۔\n\nیہ ایپ کسی ویب سائٹ کا کریڈٹ یا حد خود نہیں پڑھ سکتی۔ کریڈٹ کا نوٹ اور ”کریڈٹ کم ہے“ کا نشان آپ خود لکھتے ہیں۔\n\nتمام ڈیٹا صرف اسی فون میں رہتا ہے۔ کوئی سرور اور کوئی ہوسٹنگ نہیں۔ بیک اپ میں پاس ورڈ یا لاگ اِن حالت نہیں ہوتی۔",
         versionLabel = "ورژن",
         deleteAll = "تمام ڈیٹا حذف کریں",
         deleteAllTitle = "تمام ڈیٹا حذف کریں؟",
@@ -621,6 +678,32 @@ object AllTexts {
         bulkModeOld = "پرانا طریقہ — سب تیار اکاؤنٹ",
         bulkSquadHint = "دستے والے طریقے میں ہر کام ایجنٹ کے کام کے مطابق پیغام بن کر ملے گا۔ پرانا طریقہ ویسا ہی چلے گا جیسا پہلے تھا۔",
         close = "بند کریں"
+        ),
+        workspace = WorkspaceTexts(
+        workspaceTitle = "ورک اسپیس",
+        workspaceBack = "واپس",
+        workspaceReload = "دوبارہ لوڈ کریں",
+        workspaceCopyPending = "باقی کام نقل کریں",
+        workspaceNoPending = "اس اکاؤنٹ کا کوئی باقی کام نہیں لکھا۔",
+        workspacePromptCopied = "کام نقل ہو گیا۔ یہاں لگا دیں۔",
+        workspaceLogout = "اس اکاؤنٹ سے لاگ آؤٹ",
+        workspaceLogoutTitle = "صرف اس اکاؤنٹ سے لاگ آؤٹ کریں؟",
+        workspaceLogoutBody = "صرف اسی اکاؤنٹ کی لاگ اِن حالت اس فون سے ختم ہوگی۔ باقی اکاؤنٹ ویسے ہی رہیں گے۔ دوبارہ لاگ اِن آپ خود کریں گے۔ پاس ورڈ ایپ کے پاس نہیں ہوتا۔",
+        workspaceLoggedOut = "اس اکاؤنٹ سے لاگ آؤٹ ہو گیا۔",
+        workspaceOpenBrowser = "براؤزر میں کھولیں",
+        workspaceOldWebViewTitle = "فون کا ویب ویو پرانا ہے",
+        workspaceOldWebViewBody = "ہر اکاؤنٹ کی الگ لاگ اِن حالت کے لیے فون کے Android System WebView کو تازہ کرنا ضروری ہے۔ پلے اسٹور سے اسے اپڈیٹ کریں، پھر واپس آئیں۔ تب تک اکاؤنٹ براؤزر میں کھول سکتے ہیں۔",
+        workspaceUpdateWebView = "پلے اسٹور سے اپڈیٹ کریں",
+        workspaceNoAccount = "پہلے کوئی اکاؤنٹ شامل کریں، پھر ورک اسپیس کھلے گی۔",
+        workspaceDownloadStarted = "ڈاؤن لوڈ شروع ہو گیا۔ فائل Downloads میں ملے گی۔",
+        workspaceDownloadFailed = "ڈاؤن لوڈ شروع نہیں ہو سکا۔",
+        workspaceDownloadUnsupported = "یہ فائل اس طرح ڈاؤن لوڈ نہیں ہو سکتی۔ براؤزر میں کھول کر کوشش کریں۔",
+        workspaceActOpened = "ورک اسپیس کھولی گئی",
+        workspaceActLogout = "ورک اسپیس سے لاگ آؤٹ ہوا",
+        workspaceLoadFailed = "صفحہ نہیں کھل سکا۔ انٹرنیٹ چیک کر کے دوبارہ لوڈ کریں۔",
+        workspaceAccountGone = "یہ اکاؤنٹ اب موجود نہیں، اس لیے ورک اسپیس بند ہو گئی۔",
+        checkForUpdates = "نئی اپڈیٹ دیکھیں",
+        checkForUpdatesBody = "نئی اپڈیٹ گٹ ہب کے ریلیز صفحے پر ملے گی۔ وہیں سے ڈاؤن لوڈ کر کے پرانی ایپ کے اوپر انسٹال کریں، ڈیٹا محفوظ رہے گا۔"
         )
     )
 
@@ -679,7 +762,7 @@ object AllTexts {
         customService = "Write your own service",
         customServiceHint = "Service name",
         serviceLink = "Service link",
-        serviceLinkHint = "https://…",
+        serviceLinkHint = "https://gemini.google.com/app",
         creditNoteHint = "e.g. Half credit left, resets tomorrow",
         creditLowCheck = "Credit is low, do not give new work",
         accountOnCheck = "Account is ON",
@@ -687,7 +770,7 @@ object AllTexts {
         save = "Save",
         cancel = "Cancel",
         nameRequired = "A name is required.",
-        linkInvalid = "The link is not valid. Write the website name, e.g. claude.ai, or the full https link, or leave it empty.",
+        linkInvalid = "The link is not valid. Write the website name, e.g. claude.ai, or the full https link, e.g. https://gemini.google.com/app, or leave it empty. Space at both ends is cut automatically.",
         accountSaved = "Account saved.",
         accountDeleted = "Account deleted.",
         deleteAccountTitle = "Delete this account?",
@@ -718,7 +801,7 @@ object AllTexts {
         dark = "Dark",
         light = "Light",
         backupTitle = "Backup",
-        backupBody = "A backup holds account names, commands and notes. It never holds a password, because the app never stores one. Keep your backup safe.",
+        backupBody = "A backup holds account names, commands and notes. It never holds a password or a Workspace login, because the app never stores a password and logins stay only on this phone. Keep your backup safe.",
         exportShare = "Share backup",
         exportFile = "Save to file",
         importFile = "Restore backup",
@@ -728,7 +811,7 @@ object AllTexts {
         importInvalid = "This file is not a valid backup of this app. Current data is safe.",
         exportDone = "Backup saved.",
         honestyTitle = "Important",
-        honestyBody = "This app never stores a password. You log in and approve permission yourself in the service's own website or app.\n\nThis app cannot read a website's credit or limit by itself. The credit note and the \"credit low\" mark are written by you.\n\nAll data stays only on this phone. No server and no hosting.",
+        honestyBody = "This app never sees or stores a password. In the Workspace each account keeps its own separate login, only on this phone, so the login is still there after the app is closed and opened again. You log in and approve permission yourself.\n\nThis app cannot read a website's credit or limit by itself. The credit note and the \"credit low\" mark are written by you.\n\nAll data stays only on this phone. No server and no hosting. A backup never holds a password or a login.",
         versionLabel = "Version",
         deleteAll = "Delete all data",
         deleteAllTitle = "Delete all data?",
@@ -901,6 +984,32 @@ object AllTexts {
         bulkModeOld = "Old way — all ready accounts",
         bulkSquadHint = "In a squad mode each task becomes a prompt written for that agent's role. The old way works exactly as before.",
         close = "Close"
+        ),
+        workspace = WorkspaceTexts(
+        workspaceTitle = "Workspace",
+        workspaceBack = "Back",
+        workspaceReload = "Reload",
+        workspaceCopyPending = "Copy pending task",
+        workspaceNoPending = "No pending task is written for this account.",
+        workspacePromptCopied = "Task copied. Paste it here.",
+        workspaceLogout = "Log out this account",
+        workspaceLogoutTitle = "Log out only this account?",
+        workspaceLogoutBody = "Only this account's login on this phone will end. Every other account stays as it is. You will log in again yourself. The app never holds your password.",
+        workspaceLoggedOut = "This account is logged out.",
+        workspaceOpenBrowser = "Open in browser",
+        workspaceOldWebViewTitle = "The phone WebView is old",
+        workspaceOldWebViewBody = "A separate login for each account needs a fresh Android System WebView. Update it from the Play Store, then come back. Until then, you can open the account in the browser.",
+        workspaceUpdateWebView = "Update from Play Store",
+        workspaceNoAccount = "Add an account first, then the Workspace will open.",
+        workspaceDownloadStarted = "Download started. The file will be in Downloads.",
+        workspaceDownloadFailed = "The download could not start.",
+        workspaceDownloadUnsupported = "This file cannot be downloaded this way. Open it in the browser and try there.",
+        workspaceActOpened = "Workspace opened",
+        workspaceActLogout = "Logged out from Workspace",
+        workspaceLoadFailed = "The page could not open. Check the internet and reload.",
+        workspaceAccountGone = "This account no longer exists, so the Workspace closed.",
+        checkForUpdates = "Check for updates",
+        checkForUpdatesBody = "A new update is on the GitHub releases page. Download it there and install it over the old app; your data stays safe."
         )
     )
 }
