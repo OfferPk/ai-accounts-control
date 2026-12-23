@@ -25,11 +25,15 @@ What it never does:
   auto-login and no scraping.
 - It cannot read any website's credit, quota or limit. Credit information
   is only your own manual note.
-- It has no server and no hosting. Since v1.30 it requests exactly
-  one permission, INTERNET, so Workspace pages can load; no other
-  permission is requested, and CI fails the build if that changes.
-  Your account names, commands and notes are never sent anywhere by
-  the app; Workspace pages talk only to the service you open.
+- It has no server and no hosting. It requests exactly two
+  permissions: INTERNET (v1.30, so Workspace pages can load and the
+  in-app update can download) and REQUEST_INSTALL_PACKAGES (v1.31,
+  so the verified update APK can be handed to the system
+  installer); no other permission is requested, and CI fails the
+  build if that changes. Your account names, commands and notes are
+  never sent anywhere by the app; Workspace pages talk only to the
+  service you open, and the update check talks only to this app's
+  own GitHub repository.
 - Backup files contain account names, commands and notes (never a
   password, cookie or Workspace login). A backup leaves the phone
   only when you share/save it yourself — keep it somewhere safe.

@@ -90,9 +90,15 @@ so a new version installs over the old one and your data stays.
 - One tap opens the service website/app so you log in and approve
   permission yourself. This browser flow is unchanged beside the
   Workspace.
-- Settings has a Check for Updates button that opens the latest
-  GitHub release page; install the new APK over the old app and your
-  data and workspace logins stay.
+- In-app update (v1.31): Settings has a Check for Updates button.
+  One tap checks this app's own GitHub release, shows the new
+  version and size, downloads it inside the app with progress and
+  cancel, and verifies the exact size, SHA-256 digest, package,
+  versionCode and signing certificate before the system installer
+  installs it over the old app. A file that fails any check is
+  never installed, and the reason is shown plainly. Your data and
+  workspace logins stay; uninstalling is never needed. The GitHub
+  releases page stays as a secondary way.
 - Recent activity list, search and filters, salees Urdu + English,
   dark/light, one-hand use, laid out by code measurement for small
   (360px) screens — phone test still pending, so no clean-screen claim yet.
@@ -130,9 +136,13 @@ so a new version installs over the old one and your data stays.
 - **The app cannot read a website's credit or limit.** The credit note and
   the "credit low" mark and its return time are written by you, by hand.
 - **No hosting, no server.** Code and APK come from GitHub; all data
-  stays only on your phone. Since v1.30 the app requests exactly one
-  permission, INTERNET, so Workspace pages can load — CI fails the
-  build if any other permission appears, or if INTERNET goes missing.
+  stays only on your phone. The app requests exactly two
+  permissions: INTERNET (v1.30, so Workspace pages can load and the
+  update can download) and REQUEST_INSTALL_PACKAGES (v1.31, so the
+  verified update can be handed to the system installer) — CI fails
+  the build if any other permission appears, or if either goes
+  missing. The update check talks only to this app's own GitHub
+  repository; no account data is sent.
   A download that needs your login may land on a login page instead,
   because the app never reads cookies to attach them; open that file
   in the browser instead.

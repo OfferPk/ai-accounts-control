@@ -1675,4 +1675,299 @@ class LogicTest {
             assertTrue(field.name, (field.get(en.workspace) as String).isNotBlank())
         }
     }
+    // ---------- in-app update (v1.31) ----------
+
+    private fun releaseJson(
+        tag: String = "v1.31",
+        assetName: String = "ai-accounts-control-v1.31.apk",
+        url: String = "https://github.com/OfferPk/ai-accounts-control" +
+            "/releases/download/v1.31/ai-accounts-control-v1.31.apk",
+        size: Long = 1132779L,
+        digest: String? = "sha256:" + "a".repeat(64),
+        draft: Boolean = false,
+        prerelease: Boolean = false
+    ): String {
+        val digestField = if (digest == null) "" else
+            ""","digest":"$digest""""
+        return """{"tag_name":"$tag","draft":$draft,""" +
+            """"prerelease":$prerelease,"assets":[{"name":"$assetName",""" +
+            """"browser_download_url":"$url","size":$size$digestField}]}"""
+    }
+
+    @Test
+    fun parseLatestReleaseAcceptsOwnReleaseOnly() {
+        val release = Logic.parseLatestRelease(releaseJson())
+        assertEquals("v1.31", release?.tag)
+        assertEquals("1.31", release?.versionName)
+        assertEquals("ai-accounts-control-v1.31.apk", release?.assetName)
+        assertEquals(1132779L, release?.sizeBytes)
+        assertEquals("a".repeat(64), release?.sha256)
+        assertEquals(
+            "https://api.github.com/repos/OfferPk/" +
+                "ai-accounts-control/releases/latest",
+            Logic.UPDATE_API_URL
+        )
+        // A second, unrelated asset beside ours does not confuse it.
+        val withExtra = releaseJson().replace(
+            "\"assets\":[",
+            "\"assets\":[{\"name\":\"notes.txt\"," +
+                "\"browser_download_url\":\"https://example.com/n\"," +
+                "\"size\":10},"
+        )
+        assertEquals("1.31", Logic.parseLatestRelease(withExtra)?.versionName)
+    }
+
+    @Test
+    fun parseLatestReleaseRefusesForeignOrBroken() {
+        // Another server, another repo, another file name: refused.
+        assertNull(Logic.parseLatestRelease(releaseJson(
+            url = "https://example.com/ai-accounts-control-v1.31.apk"
+        )))
+        assertNull(Logic.parseLatestRelease(releaseJson(
+            url = "https://github.com/SomeoneElse/ai-accounts-control" +
+                "/releases/download/v1.31/ai-accounts-control-v1.31.apk"
+        )))
+        assertNull(Logic.parseLatestRelease(releaseJson(
+            assetName = "other-app-v1.31.apk"
+        )))
+        // Tag and asset version must agree.
+        assertNull(Logic.parseLatestRelease(releaseJson(tag = "v1.32")))
+        assertNull(Logic.parseLatestRelease(releaseJson(tag = "release-1")))
+        assertNull(Logic.parseLatestRelease(releaseJson(tag = "1.31")))
+        // Draft and pre-release never install.
+        assertNull(Logic.parseLatestRelease(releaseJson(draft = true)))
+        assertNull(Logic.parseLatestRelease(releaseJson(prerelease = true)))
+        // Digest must be present and a real SHA-256.
+        assertNull(Logic.parseLatestRelease(releaseJson(digest = null)))
+        assertNull(Logic.parseLatestRelease(releaseJson(
+            digest = "sha256:xyz"
+        )))
+        assertNull(Logic.parseLatestRelease(releaseJson(
+            digest = "md5:" + "a".repeat(32)
+        )))
+        // Size must be sane.
+        assertNull(Logic.parseLatestRelease(releaseJson(size = 0L)))
+        assertNull(Logic.parseLatestRelease(releaseJson(
+            size = Logic.MAX_UPDATE_APK_BYTES + 1
+        )))
+        // Broken answers are refused, never guessed.
+        assertNull(Logic.parseLatestRelease("not json"))
+        assertNull(Logic.parseLatestRelease("{}"))
+        assertNull(Logic.parseLatestRelease(""))
+    }
+
+    @Test
+    fun compareVersionsAndIsNewer() {
+        assertTrue((Logic.compareVersions("1.31", "1.30") ?: 0) > 0)
+        assertTrue((Logic.compareVersions("1.30", "1.31") ?: 0) < 0)
+        assertEquals(0, Logic.compareVersions("1.31", "1.31.0"))
+        assertEquals(0, Logic.compareVersions("v1.31", "1.31"))
+        assertTrue((Logic.compareVersions("2.0", "1.99") ?: 0) > 0)
+        assertNull(Logic.compareVersions("1.x", "1.30"))
+        assertNull(Logic.compareVersions("1.31", ""))
+        assertTrue(Logic.isNewerVersion("1.31", "1.30"))
+        assertFalse(Logic.isNewerVersion("1.30", "1.30"))
+        assertFalse(Logic.isNewerVersion("1.29", "1.30"))
+        assertFalse(Logic.isNewerVersion("1.31", null))
+        assertFalse(Logic.isNewerVersion("junk", "1.30"))
+    }
+
+    @Test
+    fun updateStateMachineSingleFlight() {
+        val s = Logic.UpdateState.values().toSet()
+        assertTrue(s.contains(Logic.UpdateState.INSTALLING))
+        fun next(
+            state: Logic.UpdateState, event: Logic.UpdateEvent
+        ) = Logic.nextUpdateState(state, event)
+        // Happy path, one step at a time.
+        var state = Logic.UpdateState.IDLE
+        state = next(state, Logic.UpdateEvent.CHECK_TAPPED)
+        assertEquals(Logic.UpdateState.CHECKING, state)
+        // Double-tap while checking: nothing starts twice.
+        assertEquals(state, next(state, Logic.UpdateEvent.CHECK_TAPPED))
+        assertEquals(state, next(state, Logic.UpdateEvent.DOWNLOAD_TAPPED))
+        assertEquals(state, next(state, Logic.UpdateEvent.INSTALL_TAPPED))
+        state = next(state, Logic.UpdateEvent.CHECK_FOUND_NEW)
+        assertEquals(Logic.UpdateState.UPDATE_AVAILABLE, state)
+        state = next(state, Logic.UpdateEvent.DOWNLOAD_TAPPED)
+        assertEquals(Logic.UpdateState.DOWNLOADING, state)
+        assertEquals(state, next(state, Logic.UpdateEvent.DOWNLOAD_TAPPED))
+        assertEquals(state, next(state, Logic.UpdateEvent.CHECK_TAPPED))
+        assertEquals(state, next(state, Logic.UpdateEvent.INSTALL_TAPPED))
+        state = next(state, Logic.UpdateEvent.DOWNLOAD_DONE)
+        assertEquals(Logic.UpdateState.VERIFYING, state)
+        assertEquals(state, next(state, Logic.UpdateEvent.INSTALL_TAPPED))
+        state = next(state, Logic.UpdateEvent.VERIFY_OK)
+        assertEquals(Logic.UpdateState.READY_TO_INSTALL, state)
+        state = next(state, Logic.UpdateEvent.INSTALL_TAPPED)
+        assertEquals(Logic.UpdateState.INSTALLING, state)
+        // Installing: a second installer can never start, by tap or
+        // by any other event except the plain return result.
+        for (event in Logic.UpdateEvent.values()) {
+            if (event == Logic.UpdateEvent.RETURNED_NOT_INSTALLED) continue
+            assertEquals(event.name, state, next(state, event))
+        }
+        state = next(state, Logic.UpdateEvent.RETURNED_NOT_INSTALLED)
+        assertEquals(Logic.UpdateState.INSTALL_NOT_DONE, state)
+        // Retry uses the same file: straight back to installing.
+        assertEquals(
+            Logic.UpdateState.INSTALLING,
+            next(state, Logic.UpdateEvent.INSTALL_TAPPED)
+        )
+        // Permission path: ready -> need permission -> ready again.
+        var perm = Logic.UpdateState.READY_TO_INSTALL
+        perm = next(perm, Logic.UpdateEvent.PERMISSION_MISSING)
+        assertEquals(Logic.UpdateState.NEED_PERMISSION, perm)
+        assertEquals(perm, next(perm, Logic.UpdateEvent.INSTALL_TAPPED))
+        perm = next(perm, Logic.UpdateEvent.PERMISSION_GRANTED)
+        assertEquals(Logic.UpdateState.READY_TO_INSTALL, perm)
+        // Cancel keeps the known release; failure can retry.
+        assertEquals(
+            Logic.UpdateState.UPDATE_AVAILABLE,
+            next(
+                Logic.UpdateState.DOWNLOADING,
+                Logic.UpdateEvent.DOWNLOAD_CANCELLED
+            )
+        )
+        assertEquals(
+            Logic.UpdateState.FAILED,
+            next(
+                Logic.UpdateState.DOWNLOADING,
+                Logic.UpdateEvent.DOWNLOAD_FAILED
+            )
+        )
+        assertEquals(
+            Logic.UpdateState.DOWNLOADING,
+            next(
+                Logic.UpdateState.FAILED,
+                Logic.UpdateEvent.DOWNLOAD_TAPPED
+            )
+        )
+        assertEquals(
+            Logic.UpdateState.CHECKING,
+            next(Logic.UpdateState.FAILED, Logic.UpdateEvent.CHECK_TAPPED)
+        )
+        assertEquals(
+            Logic.UpdateState.UP_TO_DATE,
+            next(
+                Logic.UpdateState.CHECKING,
+                Logic.UpdateEvent.CHECK_UP_TO_DATE
+            )
+        )
+        assertTrue(Logic.updateBusy(Logic.UpdateState.DOWNLOADING))
+        assertTrue(Logic.updateBusy(Logic.UpdateState.INSTALLING))
+        assertFalse(Logic.updateBusy(Logic.UpdateState.IDLE))
+        assertFalse(Logic.updateBusy(Logic.UpdateState.READY_TO_INSTALL))
+    }
+
+    @Test
+    fun updateRedirectAllowlist() {
+        assertTrue(Logic.isAllowedUpdateRedirect(
+            "https://github.com/OfferPk/ai-accounts-control/releases/" +
+                "download/v1.31/ai-accounts-control-v1.31.apk"
+        ))
+        assertTrue(Logic.isAllowedUpdateRedirect(
+            "https://release-assets.githubusercontent.com/github-" +
+                "production-release-asset/1/2?sig=abc"
+        ))
+        assertTrue(Logic.isAllowedUpdateRedirect(
+            "https://objects.githubusercontent.com/x"
+        ))
+        assertFalse(Logic.isAllowedUpdateRedirect(
+            "http://github.com/x"
+        ))
+        assertFalse(Logic.isAllowedUpdateRedirect(
+            "https://example.com/x.apk"
+        ))
+        assertFalse(Logic.isAllowedUpdateRedirect(
+            "https://github.com.example.com/x"
+        ))
+        assertFalse(Logic.isAllowedUpdateRedirect(
+            "https://user@github.com/x"
+        ))
+        assertFalse(Logic.isAllowedUpdateRedirect(""))
+    }
+
+    @Test
+    fun downloadedFileAndArchiveChecks() {
+        val sha = "b".repeat(64)
+        assertNull(Logic.checkDownloadedFile(100L, 100L, sha, sha))
+        assertNull(Logic.checkDownloadedFile(
+            100L, 100L, sha, sha.uppercase()
+        ))
+        assertEquals(
+            Logic.UpdateFailure.SIZE_MISMATCH,
+            Logic.checkDownloadedFile(100L, 99L, sha, sha)
+        )
+        assertEquals(
+            Logic.UpdateFailure.HASH_MISMATCH,
+            Logic.checkDownloadedFile(100L, 100L, sha, "c".repeat(64))
+        )
+        assertNull(Logic.checkArchiveApk(
+            "pk.offer.aiaccounts", 31L, 30L, true
+        ))
+        assertEquals(
+            Logic.UpdateFailure.WRONG_PACKAGE,
+            Logic.checkArchiveApk("pk.other.app", 31L, 30L, true)
+        )
+        assertEquals(
+            Logic.UpdateFailure.WRONG_PACKAGE,
+            Logic.checkArchiveApk(null, 31L, 30L, true)
+        )
+        assertEquals(
+            Logic.UpdateFailure.VERSION_NOT_NEWER,
+            Logic.checkArchiveApk("pk.offer.aiaccounts", 30L, 30L, true)
+        )
+        assertEquals(
+            Logic.UpdateFailure.VERSION_NOT_NEWER,
+            Logic.checkArchiveApk("pk.offer.aiaccounts", 29L, 30L, true)
+        )
+        assertEquals(
+            Logic.UpdateFailure.SIGNING_MISMATCH,
+            Logic.checkArchiveApk("pk.offer.aiaccounts", 31L, 30L, false)
+        )
+    }
+
+    @Test
+    fun downloadPercentAndFormatSize() {
+        assertEquals(0, Logic.downloadPercent(0L, 100L))
+        assertEquals(50, Logic.downloadPercent(50L, 100L))
+        assertEquals(100, Logic.downloadPercent(100L, 100L))
+        assertEquals(100, Logic.downloadPercent(150L, 100L))
+        assertEquals(0, Logic.downloadPercent(10L, 0L))
+        assertEquals("1.1 MB", Logic.formatUpdateSize(1132779L))
+        assertEquals("1.0 MB", Logic.formatUpdateSize(1024L * 1024L))
+        assertEquals("512 KB", Logic.formatUpdateSize(512L * 1024L))
+        assertEquals("900 B", Logic.formatUpdateSize(900L))
+    }
+
+    @Test
+    fun v131UpdateTextsExistInBothLanguages() {
+        val ur = AllTexts.urdu
+        val en = AllTexts.english
+        val pairs = listOf(
+            ur.updateUpToDate to en.updateUpToDate,
+            ur.updateAvailableTitle to en.updateAvailableTitle,
+            ur.updateInstallNotDone to en.updateInstallNotDone,
+            ur.updatePermissionBody to en.updatePermissionBody,
+            ur.updateErrorHash to en.updateErrorHash,
+            ur.checkForUpdatesBody to en.checkForUpdatesBody
+        )
+        for ((urduText, englishText) in pairs) {
+            assertTrue(urduText.isNotBlank())
+            assertTrue(englishText.isNotBlank())
+            assertTrue(urduText != englishText)
+        }
+        // Every update text exists in both languages, none blank.
+        // Its own class, like ArmyTexts, for the JVM argument limit.
+        val fields = ur.update.javaClass.declaredFields
+            .filter { it.type == String::class.java }
+        assertEquals(35, fields.size)
+        for (field in fields) {
+            field.isAccessible = true
+            assertTrue(field.name, (field.get(ur.update) as String).isNotBlank())
+            assertTrue(field.name, (field.get(en.update) as String).isNotBlank())
+        }
+    }
+
 }
