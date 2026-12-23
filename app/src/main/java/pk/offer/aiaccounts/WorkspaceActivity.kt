@@ -154,8 +154,20 @@ class WorkspaceActivity : Activity() {
     }
 
     override fun onPause() {
+        // Login barqarar (v1.33): cookies disk par likh do, taake
+        // app band ya kill honay par bhi har account ka login
+        // mehfooz rahe. App cookie parhta nahi, sirf flush kehta hai.
+        flushCookies()
         webView?.onPause()
         super.onPause()
+    }
+
+    private fun flushCookies() {
+        try {
+            CookieManager.getInstance().flush()
+        } catch (e: Exception) {
+            // Flush must never crash leaving the screen.
+        }
     }
 
     override fun onDestroy() {
@@ -431,6 +443,51 @@ class WorkspaceActivity : Activity() {
     private fun refreshRail() {
         val rail = railBox ?: return
         rail.removeAllViews()
+        // Add tile pehle (v1.33): naya Muse account yahin se jodo,
+        // dashboard wapas janay ki zaroorat nahi. Form Muse par
+        // khulta hai, naam Muse 1/2/3 khud agla khaali number.
+        val addTile = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(dp(4), dp(6), dp(4), dp(6))
+            isClickable = true
+            isFocusable = true
+            contentDescription = t.addAgent
+            setOnClickListener {
+                flushCookies()
+                startActivity(
+                    Intent(this@WorkspaceActivity, MainActivity::class.java)
+                        .addFlags(
+                            Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                                Intent.FLAG_ACTIVITY_SINGLE_TOP
+                        )
+                        .putExtra(MainActivity.EXTRA_OPEN_ADD, true)
+                )
+                finish()
+            }
+            layoutParams = LinearLayout.LayoutParams(dp(76), dp(96))
+        }
+        addTile.addView(TextView(this).apply {
+            text = "+"
+            textSize = 26f
+            setTextColor(pal.headerText)
+            setTypeface(typeface, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(pal.headerChipBg)
+                setStroke(dp(3), pal.headerGreen)
+            }
+            layoutParams = LinearLayout.LayoutParams(dp(54), dp(54))
+        })
+        addTile.addView(text(
+            t.addAgent, 12f, pal.headerText, bold = true,
+            gravity = Gravity.CENTER
+        ).apply {
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        })
+        rail.addView(addTile)
         val now = System.currentTimeMillis()
         for (account in data.accounts.take(120)) {
             val status = Logic.railStatus(account, now)
@@ -774,7 +831,14 @@ class WorkspaceActivity : Activity() {
             System.currentTimeMillis(), account.project
         )
         save()
-        view.loadUrl(url)
+        // Wapas wohi page (v1.33): is account ka aakhri service
+        // page, warna service link. Doosray account ka page kabhi
+        // nahi, har account ki apni yaad alag hai.
+        view.loadUrl(
+            Logic.workspaceLastPage(
+                prefs().getString("ws_last_url_" + account.id, null), url
+            )
+        )
     }
 
     private fun configureWebView(view: WebView) {
@@ -784,6 +848,7 @@ class WorkspaceActivity : Activity() {
             // Login flows cross sites (e.g. Google sign-in): third
             // party cookies on, inside this account's profile only.
             // The app itself never reads any cookie.
+            CookieManager.getInstance().setAcceptCookie(true)
             CookieManager.getInstance()
                 .setAcceptThirdPartyCookies(view, true)
             mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
@@ -826,6 +891,25 @@ class WorkspaceActivity : Activity() {
                     true
                 } catch (e: Exception) {
                     true
+                }
+            }
+
+            override fun onPageFinished(view: WebView?, pageUrl: String?) {
+                // Login just completed may live only in memory:
+                // flush cookies to disk now (v1.33), and remember
+                // this account's own last service page so a switch
+                // back returns to the same chat, not the home page.
+                flushCookies()
+                val account = currentAccount()
+                val serviceUrl = account?.let { Logic.openUrlFor(it) }
+                if (account != null && serviceUrl != null &&
+                    Logic.isRememberablePage(pageUrl, serviceUrl)
+                ) {
+                    prefs().edit()
+                        .putString(
+                            "ws_last_url_" + account.id, pageUrl!!.trim()
+                        )
+                        .apply()
                 }
             }
 
@@ -882,6 +966,9 @@ class WorkspaceActivity : Activity() {
     private fun destroyWebView() {
         val view = webView ?: return
         webView = null
+        // Switch se pehle cookies disk par (v1.33): is account ka
+        // login doosray account khulnay se pehle mehfooz ho jaye.
+        flushCookies()
         try {
             view.stopLoading()
             (view.parent as? ViewGroup)?.removeView(view)
@@ -1031,6 +1118,7 @@ class WorkspaceActivity : Activity() {
                 // Deleting a profile that is already gone is fine.
             }
         }
+        prefs().edit().remove("ws_last_url_" + account.id).apply()
         account.state = AccountState.CLOSED
         account.stateSince = System.currentTimeMillis()
         Logic.addActivity(

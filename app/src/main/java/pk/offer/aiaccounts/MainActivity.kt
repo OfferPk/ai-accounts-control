@@ -186,6 +186,23 @@ class MainActivity : Activity() {
         setContentView(root)
         render()
         handleUpdateOnStart()
+        // Workspace rail ka Add tile (v1.33): naya Muse account
+        // form seedha khulay, naam agla khaali Muse number.
+        if (intent?.getBooleanExtra(EXTRA_OPEN_ADD, false) == true) {
+            intent.removeExtra(EXTRA_OPEN_ADD)
+            showAccountDialog(null, Services.presets[0].name)
+        }
+    }
+
+    override fun onNewIntent(intent: Intent?) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent?.getBooleanExtra(EXTRA_OPEN_ADD, false) == true) {
+            intent.removeExtra(EXTRA_OPEN_ADD)
+            loadPrefs()
+            render()
+            showAccountDialog(null, Services.presets[0].name)
+        }
     }
 
     override fun onResume() {
@@ -5250,6 +5267,7 @@ class MainActivity : Activity() {
     }
 
     companion object {
+        const val EXTRA_OPEN_ADD = "open_add_account"
         private const val REQUEST_EXPORT = 1001
         private const val REQUEST_IMPORT = 1002
     }

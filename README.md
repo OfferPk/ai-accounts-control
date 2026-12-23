@@ -90,6 +90,14 @@ so a new version installs over the old one and your data stays.
 - One tap opens the service website/app so you log in and approve
   permission yourself. This browser flow is unchanged beside the
   Workspace.
+- Many Muse accounts, pakka (v1.33): add Muse 1, Muse 2, Muse 3
+  from the dashboard or the + tile on the Workspace rail, log in
+  once in each account's own separate profile, switch with one tap
+  and land back on that account's own last page. Cookies are
+  flushed to disk when a page finishes, when you switch and when
+  you leave, so a login survives closing the app. The app never
+  reads a cookie; the last-page note stays on the phone and is
+  never in a backup.
 - Per-account proxy (v1.32): in Edit account you may write an
   optional HTTP or SOCKS proxy (host and port only) for that
   account's Workspace page, and test it with one tap; the result
