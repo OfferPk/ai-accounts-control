@@ -55,6 +55,7 @@ import pk.offer.aiaccounts.core.CommandStatus
 import pk.offer.aiaccounts.core.Logic
 import pk.offer.aiaccounts.core.PaletteColors
 import pk.offer.aiaccounts.core.ProjectKind
+import pk.offer.aiaccounts.core.ProxyType
 import pk.offer.aiaccounts.core.Services
 import pk.offer.aiaccounts.core.Store
 import pk.offer.aiaccounts.core.Texts
@@ -289,7 +290,10 @@ class MainActivity : Activity() {
      * faster to write); only the backup file babar keeps is pretty.
      */
     private fun save(): Boolean {
-        val json = Store.toJson(data, System.currentTimeMillis(), pretty = false)
+        val json = Store.toJson(
+            data, System.currentTimeMillis(), pretty = false,
+            includeProxyTest = true
+        )
         val ok = try {
             prefs().edit()
                 .putString("data", json)
@@ -1585,6 +1589,47 @@ class MainActivity : Activity() {
             chip(Logic.projectLabel(account.project, urdu), pal.muted)
         )
         card.addView(armyRow)
+        // Proxy mark (v1.32): a proxy account is visible at a
+        // glance, with its last test result and time under it.
+        val proxySetting = Logic.proxySettingOf(account)
+        if (proxySetting != null) {
+            card.addView(spacer(6))
+            val proxyRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+            }
+            proxyRow.addView(
+                chip(
+                    t.proxyCardLabel + " " +
+                        Logic.proxyDisplay(proxySetting),
+                    pal.amber
+                ).apply {
+                    // A long proxy host wraps inside the card on a
+                    // 360px screen instead of pushing off the edge.
+                    maxLines = 2
+                    ellipsize = TextUtils.TruncateAt.END
+                    layoutParams = LinearLayout.LayoutParams(
+                        0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+                    )
+                }
+            )
+            card.addView(proxyRow)
+            card.addView(spacer(4))
+            card.addView(
+                text(
+                    proxyTestLine(account), 13.5f,
+                    if (account.proxyTestAt > 0L && account.proxyTestOk) {
+                        pal.green
+                    } else {
+                        pal.muted
+                    }
+                )
+            )
+        } else if (Logic.proxySettingInvalid(account)) {
+            card.addView(spacer(6))
+            card.addView(
+                text(t.proxyBlockedInvalid, 13.5f, pal.red)
+            )
+        }
         card.addView(spacer(6))
 
         val last = counts?.lastAt
@@ -1642,6 +1687,14 @@ class MainActivity : Activity() {
             button(t.workspaceTitle) { openWorkspace(account) },
             button(t.command) { showCommandDialog(account) }
         ))
+        if (proxySetting != null) {
+            card.addView(spacer(6))
+            card.addView(row(
+                button(t.proxyTest) {
+                    runProxyTest(account, proxySetting) { render() }
+                }
+            ))
+        }
         card.addView(spacer(6))
         card.addView(row(
             button(t.changeState) { showStateDialog(account) },
@@ -1663,6 +1716,55 @@ class MainActivity : Activity() {
             button(t.delete, danger = true) { confirmDeleteAccount(account) }
         ))
         return card
+    }
+
+    /** Accounts whose proxy test is running; a second tap does nothing. */
+    private val proxyTestingIds = mutableSetOf<String>()
+
+    /** Last proxy test in words for the card; honest when untested. */
+    private fun proxyTestLine(account: Account): String = when {
+        account.proxyTestAt <= 0L -> t.proxyTestNever
+        account.proxyTestOk -> t.proxyLastTest + " " +
+            formatTime(account.proxyTestAt) + " · " +
+            t.proxyTestOk + " " + account.proxyTestMs + " ms"
+        else -> t.proxyLastTest + " " +
+            formatTime(account.proxyTestAt) + " · " + t.proxyTestFailed
+    }
+
+    /**
+     * Runs one proxy socket test on a worker thread and stores the
+     * result and time on the account (phone copy only). Double-tap
+     * guard: while a test for this account runs, taps do nothing.
+     */
+    private fun runProxyTest(
+        account: Account, setting: Logic.ProxySetting,
+        onDone: (Logic.ProxyTestResult) -> Unit
+    ) {
+        if (!proxyTestingIds.add(account.id)) return
+        toast(t.proxyTesting)
+        Thread {
+            val result = Logic.testProxySocket(setting)
+            runOnUiThread {
+                proxyTestingIds.remove(account.id)
+                // The account may have been edited while testing;
+                // only store the result for the setting it tested.
+                if (Logic.proxySettingOf(account) == setting) {
+                    account.proxyTestAt = System.currentTimeMillis()
+                    account.proxyTestOk = result.ok
+                    account.proxyTestMs = result.millis
+                    save()
+                }
+                toast(
+                    when {
+                        result.ok -> t.proxyTestOk + " " +
+                            result.millis + " ms"
+                        result.authRequired -> t.proxyTestAuth
+                        else -> t.proxyTestFailed
+                    }
+                )
+                onDone(result)
+            }
+        }.start()
     }
 
     private fun openAccount(account: Account, showToast: Boolean = true): Boolean {
@@ -2025,6 +2127,114 @@ class MainActivity : Activity() {
         form.addView(text(t.project, 14f, pal.text, bold = true))
         val projectPick = projectSpinner(existing?.project ?: ProjectKind.GENERAL)
         form.addView(projectPick)
+        form.addView(spacer(14))
+
+        // Per-account proxy (v1.32), optional. Type, host and port
+        // only — there is no password field, by design. The note
+        // says plainly that a password proxy cannot work here.
+        form.addView(text(t.proxyTitle, 14f, pal.text, bold = true))
+        val proxyTypes = listOf(
+            ProxyType.NONE, ProxyType.HTTP, ProxyType.SOCKS
+        )
+        val proxyPick = spinnerOf(
+            listOf(t.proxyNone, "HTTP", "SOCKS"),
+            proxyTypes.indexOf(existing?.proxyType ?: ProxyType.NONE)
+                .coerceAtLeast(0)
+        )
+        form.addView(proxyPick)
+        form.addView(spacer(8))
+        val (proxyHostBox, proxyHostField) = formField(
+            t.proxyHost, t.proxyHostHint, existing?.proxyHost ?: ""
+        )
+        proxyHostField.textDirection = View.TEXT_DIRECTION_LTR
+        form.addView(proxyHostBox)
+        val (proxyPortBox, proxyPortField) = formField(
+            t.proxyPort, t.proxyPortHint,
+            if ((existing?.proxyPort ?: 0) > 0) {
+                existing!!.proxyPort.toString()
+            } else {
+                ""
+            }
+        )
+        proxyPortField.textDirection = View.TEXT_DIRECTION_LTR
+        proxyPortField.inputType = InputType.TYPE_CLASS_NUMBER
+        form.addView(proxyPortBox)
+        form.addView(text(t.proxyNote, 13f, pal.muted))
+        form.addView(spacer(8))
+        val proxyTestResult = text("", 13.5f, pal.muted)
+        // A test run inside the form is kept here and stored on
+        // the account at Save, only if the setting still matches
+        // what was tested.
+        var pendingProxyTest: Pair<Logic.ProxySetting, Logic.ProxyTestResult>? =
+            null
+        var formProxyTesting = false
+        val proxyTestButton = button(t.proxyTest) {
+            if (formProxyTesting) return@button
+            val check = Logic.validateProxy(
+                proxyTypes[proxyPick.selectedItemPosition],
+                proxyHostField.text.toString(),
+                proxyPortField.text.toString()
+            )
+            val setting = check.setting
+            if (setting == null || !setting.isProxy) {
+                toast(
+                    when (check.problem) {
+                        Logic.ProxyProblem.HOST_EMPTY -> t.proxyHostEmpty
+                        Logic.ProxyProblem.HOST_INVALID -> t.proxyHostInvalid
+                        Logic.ProxyProblem.PORT_INVALID -> t.proxyPortInvalid
+                        null -> t.proxyNone
+                    }
+                )
+                return@button
+            }
+            formProxyTesting = true
+            proxyTestResult.text = t.proxyTesting
+            Thread {
+                val result = Logic.testProxySocket(setting)
+                runOnUiThread {
+                    formProxyTesting = false
+                    pendingProxyTest = setting to result
+                    proxyTestResult.text = when {
+                        result.ok -> t.proxyTestOk + " " +
+                            result.millis + " ms"
+                        result.authRequired -> t.proxyTestAuth
+                        else -> t.proxyTestFailed
+                    }
+                    proxyTestResult.setTextColor(
+                        if (result.ok) pal.green else pal.red
+                    )
+                }
+            }.start()
+        }
+        form.addView(proxyTestButton)
+        form.addView(spacer(6))
+        form.addView(proxyTestResult)
+        form.addView(spacer(6))
+        // Clear with confirmation and feedback; Save keeps it.
+        form.addView(button(t.proxyClear, danger = true) {
+            val hasProxy =
+                proxyTypes[proxyPick.selectedItemPosition] !=
+                    ProxyType.NONE ||
+                    proxyHostField.text.isNotBlank() ||
+                    proxyPortField.text.isNotBlank()
+            if (!hasProxy) {
+                toast(t.proxyNone)
+                return@button
+            }
+            dialogBuilder()
+                .setTitle(t.proxyClearTitle)
+                .setMessage(t.proxyClearBody)
+                .setPositiveButton(t.proxyClear) { _, _ ->
+                    proxyPick.setSelection(0)
+                    proxyHostField.setText("")
+                    proxyPortField.setText("")
+                    pendingProxyTest = null
+                    proxyTestResult.text = ""
+                    toast(t.proxyCleared)
+                }
+                .setNegativeButton(t.cancel, null)
+                .show()
+        })
 
         val scroll = ScrollView(this).apply { addView(form) }
         val dialog = dialogBuilder()
@@ -2094,6 +2304,22 @@ class MainActivity : Activity() {
                     return@setOnClickListener
                 }
             }
+            val proxyCheck = Logic.validateProxy(
+                proxyTypes[proxyPick.selectedItemPosition],
+                proxyHostField.text.toString(),
+                proxyPortField.text.toString()
+            )
+            val chosenProxy = proxyCheck.setting
+            if (chosenProxy == null) {
+                toast(
+                    when (proxyCheck.problem) {
+                        Logic.ProxyProblem.HOST_EMPTY -> t.proxyHostEmpty
+                        Logic.ProxyProblem.HOST_INVALID -> t.proxyHostInvalid
+                        else -> t.proxyPortInvalid
+                    }
+                )
+                return@setOnClickListener
+            }
             if (existing == null) {
                 // Only a NEW account can be stopped by the limits;
                 // editing an existing one always works.
@@ -2132,8 +2358,17 @@ class MainActivity : Activity() {
                     createdAt = nowSave,
                     creditResetAt = chosenResetAt,
                     stateSince = nowSave,
-                    role = chosenRole, project = chosenProject
+                    role = chosenRole, project = chosenProject,
+                    proxyType = chosenProxy.type,
+                    proxyHost = chosenProxy.host,
+                    proxyPort = chosenProxy.port
                 )
+                pendingProxyTest?.takeIf { it.first == chosenProxy }
+                    ?.let { (_, result) ->
+                        account.proxyTestAt = nowSave
+                        account.proxyTestOk = result.ok
+                        account.proxyTestMs = result.millis
+                    }
                 data.accounts.add(account)
                 act(
                     AllTexts.urdu.actAccountAdded,
@@ -2151,6 +2386,41 @@ class MainActivity : Activity() {
                 existing.creditResetAt = chosenResetAt
                 existing.role = chosenRole
                 existing.project = chosenProject
+                val oldProxy = Logic.proxySettingOf(existing)
+                val proxyChanged =
+                    (oldProxy ?: Logic.ProxySetting(
+                        ProxyType.NONE, "", 0
+                    )) != chosenProxy ||
+                        Logic.proxySettingInvalid(existing)
+                existing.proxyType = chosenProxy.type
+                existing.proxyHost = chosenProxy.host
+                existing.proxyPort = chosenProxy.port
+                if (proxyChanged) {
+                    // A changed proxy starts untested; a test run
+                    // in this form for the new setting counts.
+                    existing.proxyTestAt = 0L
+                    existing.proxyTestOk = false
+                    existing.proxyTestMs = -1L
+                    pendingProxyTest?.takeIf { it.first == chosenProxy }
+                        ?.let { (_, result) ->
+                            existing.proxyTestAt = nowSave
+                            existing.proxyTestOk = result.ok
+                            existing.proxyTestMs = result.millis
+                        }
+                    actFor(
+                        existing,
+                        if (chosenProxy.isProxy) {
+                            AllTexts.urdu.actProxySet
+                        } else {
+                            AllTexts.urdu.actProxyCleared
+                        },
+                        if (chosenProxy.isProxy) {
+                            AllTexts.english.actProxySet
+                        } else {
+                            AllTexts.english.actProxyCleared
+                        }
+                    )
+                }
                 act(
                     AllTexts.urdu.actAccountEdited,
                     AllTexts.english.actAccountEdited, name, chosenProject
@@ -4647,7 +4917,8 @@ class MainActivity : Activity() {
                                     "data_before_import",
                                     Store.toJson(
                                         data, System.currentTimeMillis(),
-                                        pretty = false
+                                        pretty = false,
+                                    includeProxyTest = true
                                     )
                                 )
                                 .putLong(
@@ -4925,6 +5196,10 @@ class MainActivity : Activity() {
                     details.append("\n").append(t.importDuplicateNames).append(" ")
                         .append(report.duplicateNames)
                 }
+                if (report.invalidProxies > 0) {
+                    details.append("\n").append(t.importInvalidProxies)
+                        .append(" ").append(report.invalidProxies)
+                }
                 // Above the new-record limit but inside the hard ceiling
                 // the import is allowed; warn plainly that new records
                 // wait until the count or size comes down.
@@ -4945,7 +5220,8 @@ class MainActivity : Activity() {
                                 "data_before_import",
                                 Store.toJson(
                                     data, System.currentTimeMillis(),
-                                    pretty = false
+                                    pretty = false,
+                                includeProxyTest = true
                                 )
                             )
                             .putLong("data_before_import_at", System.currentTimeMillis())

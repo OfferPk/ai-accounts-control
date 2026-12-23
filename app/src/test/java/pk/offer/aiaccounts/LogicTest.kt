@@ -16,6 +16,7 @@ import pk.offer.aiaccounts.core.CommandStatus
 import pk.offer.aiaccounts.core.Logic
 import pk.offer.aiaccounts.core.PaletteColors
 import pk.offer.aiaccounts.core.ProjectKind
+import pk.offer.aiaccounts.core.ProxyType
 import pk.offer.aiaccounts.core.Services
 
 class LogicTest {
@@ -1970,4 +1971,265 @@ class LogicTest {
         }
     }
 
+    // ---------- per-account proxy (v1.32) ----------
+
+    @Test
+    fun proxyValidationAcceptsHostIpv4Ipv6AndCutsPasteSpace() {
+        val http = Logic.validateProxy(
+            ProxyType.HTTP, "  Proxy.Example.COM. ", " 8080 "
+        )
+        assertEquals(
+            Logic.ProxySetting(ProxyType.HTTP, "proxy.example.com", 8080),
+            http.setting
+        )
+        assertNull(http.problem)
+        assertEquals(
+            "1.2.3.4",
+            Logic.validateProxy(ProxyType.SOCKS, "1.2.3.4", "1080")
+                .setting?.host
+        )
+        assertEquals(
+            "2001:db8::1",
+            Logic.validateProxy(ProxyType.SOCKS, "[2001:DB8::1]", "1080")
+                .setting?.host
+        )
+        // No proxy is always fine, whatever the fields hold.
+        assertEquals(
+            ProxyType.NONE,
+            Logic.validateProxy(ProxyType.NONE, "junk", "junk")
+                .setting?.type
+        )
+    }
+
+    @Test
+    fun proxyValidationRefusesBadHostAndPortPlainly() {
+        assertEquals(
+            Logic.ProxyProblem.HOST_EMPTY,
+            Logic.validateProxy(ProxyType.HTTP, "  ", "8080").problem
+        )
+        for (bad in listOf(
+            "http://proxy.example.com", "proxy.example.com/path",
+            "user:secret@proxy.example.com", "proxy_example.com",
+            "-proxy.example.com", "proxy..example.com",
+            "999.1.1.1", "01.2.3.4", "2001:::1", "12345::1",
+            "proxy example.com"
+        )) {
+            assertEquals(
+                bad, Logic.ProxyProblem.HOST_INVALID,
+                Logic.validateProxy(ProxyType.HTTP, bad, "8080").problem
+            )
+        }
+        for (badPort in listOf("", "0", "65536", "-1", "80a", "999999")) {
+            assertEquals(
+                badPort, Logic.ProxyProblem.PORT_INVALID,
+                Logic.validateProxy(
+                    ProxyType.HTTP, "proxy.example.com", badPort
+                ).problem
+            )
+        }
+        assertEquals(
+            65535,
+            Logic.validateProxy(
+                ProxyType.HTTP, "proxy.example.com", "65535"
+            ).setting?.port
+        )
+    }
+
+    @Test
+    fun proxyRuleAndDisplayAreExact() {
+        assertEquals(
+            "http://proxy.example.com:8080",
+            Logic.proxyRule(
+                Logic.ProxySetting(ProxyType.HTTP, "proxy.example.com", 8080)
+            )
+        )
+        assertEquals(
+            "socks://[2001:db8::1]:1080",
+            Logic.proxyRule(
+                Logic.ProxySetting(ProxyType.SOCKS, "2001:db8::1", 1080)
+            )
+        )
+        assertEquals(
+            "SOCKS 1.2.3.4:1080",
+            Logic.proxyDisplay(
+                Logic.ProxySetting(ProxyType.SOCKS, "1.2.3.4", 1080)
+            )
+        )
+    }
+
+    @Test
+    fun proxyDecisionIsFailClosed() {
+        val direct = account("d1")
+        assertEquals(
+            Logic.ProxyDecision.LOAD_DIRECT,
+            Logic.proxyDecision(direct, proxyOverrideSupported = true)
+        )
+        assertEquals(
+            Logic.ProxyDecision.LOAD_DIRECT,
+            Logic.proxyDecision(direct, proxyOverrideSupported = false)
+        )
+        val proxied = account("p1").apply {
+            proxyType = ProxyType.HTTP
+            proxyHost = "proxy.example.com"
+            proxyPort = 8080
+        }
+        assertEquals(
+            Logic.ProxyDecision.APPLY_THEN_LOAD,
+            Logic.proxyDecision(proxied, proxyOverrideSupported = true)
+        )
+        // Unsupported never becomes a quiet direct load.
+        assertEquals(
+            Logic.ProxyDecision.BLOCK_UNSUPPORTED,
+            Logic.proxyDecision(proxied, proxyOverrideSupported = false)
+        )
+        val invalid = account("p2").apply {
+            proxyType = ProxyType.SOCKS
+            proxyHost = "bad host"
+            proxyPort = 1080
+        }
+        assertTrue(Logic.proxySettingInvalid(invalid))
+        assertEquals(
+            Logic.ProxyDecision.BLOCK_INVALID,
+            Logic.proxyDecision(invalid, proxyOverrideSupported = true)
+        )
+        assertEquals(
+            Logic.ProxyDecision.BLOCK_INVALID,
+            Logic.proxyDecision(invalid, proxyOverrideSupported = false)
+        )
+    }
+
+    /** One-shot local server answering [reply] to whatever arrives. */
+    private fun proxyTestAgainst(reply: ByteArray): Logic.ProxyTestResult {
+        val server = java.net.ServerSocket(0)
+        val thread = Thread {
+            try {
+                server.accept().use { socket ->
+                    socket.soTimeout = 3000
+                    val input = socket.getInputStream()
+                    val buffer = ByteArray(1024)
+                    input.read(buffer)
+                    socket.getOutputStream().write(reply)
+                    socket.getOutputStream().flush()
+                }
+            } catch (e: Exception) {
+                // Test server closing is not a failure.
+            }
+        }
+        thread.isDaemon = true
+        thread.start()
+        return try {
+            Logic.testProxySocket(
+                Logic.ProxySetting(
+                    ProxyType.HTTP, "127.0.0.1", server.localPort
+                ),
+                timeoutMs = 3000
+            )
+        } finally {
+            server.close()
+        }
+    }
+
+    @Test
+    fun proxySocketTestHttpOkAuthAndRefused() {
+        val ok = proxyTestAgainst(
+            "HTTP/1.0 200 OK\r\nContent-Length: 0\r\n\r\n"
+                .toByteArray(Charsets.US_ASCII)
+        )
+        assertTrue(ok.ok)
+        assertTrue(ok.millis >= 0L)
+        assertFalse(ok.authRequired)
+
+        val auth = proxyTestAgainst(
+            "HTTP/1.0 407 Proxy Authentication Required\r\n\r\n"
+                .toByteArray(Charsets.US_ASCII)
+        )
+        assertFalse(auth.ok)
+        assertTrue(auth.authRequired)
+
+        val garbage = proxyTestAgainst(
+            "hello\r\n".toByteArray(Charsets.US_ASCII)
+        )
+        assertFalse(garbage.ok)
+        assertFalse(garbage.authRequired)
+
+        // A closed port is unreachable, never reported working.
+        val closed = java.net.ServerSocket(0)
+        val port = closed.localPort
+        closed.close()
+        val refused = Logic.testProxySocket(
+            Logic.ProxySetting(ProxyType.HTTP, "127.0.0.1", port),
+            timeoutMs = 2000
+        )
+        assertFalse(refused.ok)
+        assertTrue(refused.unreachable)
+    }
+
+    @Test
+    fun proxySocketTestSocksGreeting() {
+        fun socksAgainst(reply: ByteArray): Logic.ProxyTestResult {
+            val server = java.net.ServerSocket(0)
+            val thread = Thread {
+                try {
+                    server.accept().use { socket ->
+                        socket.soTimeout = 3000
+                        val greeting = ByteArray(3)
+                        var read = 0
+                        while (read < 3) {
+                            val n = socket.getInputStream()
+                                .read(greeting, read, 3 - read)
+                            if (n == -1) break
+                            read += n
+                        }
+                        socket.getOutputStream().write(reply)
+                        socket.getOutputStream().flush()
+                    }
+                } catch (e: Exception) {
+                    // Test server closing is not a failure.
+                }
+            }
+            thread.isDaemon = true
+            thread.start()
+            return try {
+                Logic.testProxySocket(
+                    Logic.ProxySetting(
+                        ProxyType.SOCKS, "127.0.0.1", server.localPort
+                    ),
+                    timeoutMs = 3000
+                )
+            } finally {
+                server.close()
+            }
+        }
+        assertTrue(socksAgainst(byteArrayOf(0x05, 0x00)).ok)
+        val noMethod = socksAgainst(byteArrayOf(0x05, 0xFF.toByte()))
+        assertFalse(noMethod.ok)
+        assertTrue(noMethod.authRequired)
+    }
+
+    @Test
+    fun v132ProxyTextsExistInBothLanguages() {
+        val ur = AllTexts.urdu
+        val en = AllTexts.english
+        val pairs = listOf(
+            ur.proxyTitle to en.proxyTitle,
+            ur.proxyNote to en.proxyNote,
+            ur.proxyBlockedUnsupported to en.proxyBlockedUnsupported,
+            ur.proxyOpenWithoutBody to en.proxyOpenWithoutBody,
+            ur.proxyDownloadBlocked to en.proxyDownloadBlocked,
+            ur.proxyTestAuth to en.proxyTestAuth
+        )
+        for ((urduText, englishText) in pairs) {
+            assertTrue(urduText.isNotBlank())
+            assertTrue(englishText.isNotBlank())
+            assertTrue(urduText != englishText)
+        }
+        val fields = ur.proxy.javaClass.declaredFields
+            .filter { it.type == String::class.java }
+        assertEquals(42, fields.size)
+        for (field in fields) {
+            field.isAccessible = true
+            assertTrue(field.name, (field.get(ur.proxy) as String).isNotBlank())
+            assertTrue(field.name, (field.get(en.proxy) as String).isNotBlank())
+        }
+    }
 }

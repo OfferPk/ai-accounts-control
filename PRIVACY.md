@@ -9,6 +9,19 @@ Muse Army Command Center (AI Accounts Control) stores everything only on your ph
   it is never stored.
 - Credit notes and "credit low" marks that you write yourself.
 - A recent-activity list (last 200 entries).
+- An optional proxy per account (v1.32): only its type (HTTP or
+  SOCKS), host and port, written by you, plus the last proxy test
+  result and time on this phone. There is no proxy username or
+  password field anywhere: Android gives no way to pass one, so a
+  password proxy cannot be used in this version and the app never
+  asks for one. A backup carries only the type, host and port,
+  never the test result. When a proxy account's Workspace page
+  loads, its traffic goes through that proxy; if the proxy cannot
+  be applied the page is held back instead of loading direct,
+  unless you explicitly choose to open it without the proxy. The
+  proxy test button connects to the proxy host and port you wrote
+  and sends only a plain proxy greeting (HTTP OPTIONS or a SOCKS5
+  hello) — no account, cookie or password is involved.
 - Workspace logins (v1.30): when you log in to an account inside the
   app, that login is kept by the phone's WebView system in a
   separate profile per account, only on this phone, so accounts

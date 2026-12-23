@@ -90,6 +90,24 @@ so a new version installs over the old one and your data stays.
 - One tap opens the service website/app so you log in and approve
   permission yourself. This browser flow is unchanged beside the
   Workspace.
+- Per-account proxy (v1.32): in Edit account you may write an
+  optional HTTP or SOCKS proxy (host and port only) for that
+  account's Workspace page, and test it with one tap; the result
+  and time stay on the account card. Android's proxy control is
+  process-wide, so the one open account's proxy is applied (or
+  cleared) before its page loads, and a banner in the Workspace
+  always says whether the page is direct or through which proxy.
+  Fail-closed: if the proxy is invalid, the phone WebView does not
+  support it, or applying it fails, the page is held back and you
+  choose — retry, fix the setting, explicitly open without the
+  proxy, or close. It never quietly opens direct. Downloads for a
+  proxy account are stopped because the phone's download system
+  bypasses the proxy, and opening in the browser warns first that
+  the browser will not use the proxy. A proxy that needs a
+  username/password cannot work in this version: AndroidX
+  ProxyConfig has no such field, so the app never asks for or
+  stores a proxy password. A backup carries only the proxy type,
+  host and port; the test result stays on the phone.
 - In-app update (v1.31): Settings has a Check for Updates button.
   One tap checks this app's own GitHub release, shows the new
   version and size, downloads it inside the app with progress and

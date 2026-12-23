@@ -19,7 +19,10 @@ object Store {
      * compact form: same schema 1, roughly a quarter smaller, faster to
      * write on every change.
      */
-    fun toJson(data: AppData, exportedAt: Long, pretty: Boolean = true): String {
+    fun toJson(
+        data: AppData, exportedAt: Long, pretty: Boolean = true,
+        includeProxyTest: Boolean = false
+    ): String {
         val root = JSONObject()
         root.put("app", APP_TAG)
         root.put("schema", SCHEMA)
@@ -43,6 +46,18 @@ object Store {
             // old backups without them read as ISP / General.
             o.put("role", a.role.name)
             o.put("project", a.project.name)
+            // Proxy (v1.32): a backup carries only type/host/port.
+            // There is no proxy password field anywhere to leak.
+            o.put("proxyType", a.proxyType.name)
+            o.put("proxyHost", a.proxyHost)
+            o.put("proxyPort", a.proxyPort)
+            // The last proxy test result stays on this phone only;
+            // the backup file never carries it.
+            if (includeProxyTest) {
+                o.put("proxyTestAt", a.proxyTestAt)
+                o.put("proxyTestOk", a.proxyTestOk)
+                o.put("proxyTestMs", a.proxyTestMs)
+            }
             o.put("createdAt", a.createdAt)
             accounts.put(o)
         }
@@ -90,7 +105,8 @@ object Store {
                     .toMutableList()
             ),
             deletedAt,
-            pretty = false
+            pretty = false,
+            includeProxyTest = true
         )
 
     /**
@@ -107,7 +123,8 @@ object Store {
                 commands = mutableListOf(command)
             ),
             deletedAt,
-            pretty = false
+            pretty = false,
+            includeProxyTest = true
         )
     }
 
@@ -131,7 +148,11 @@ object Store {
         val duplicateNames: Int,
         val oversizeAccounts: Int = 0,
         val oversizeCommands: Int = 0,
-        val oversizeFields: Int = 0
+        val oversizeFields: Int = 0,
+        /** Accounts kept, but their written proxy was invalid and
+         *  was dropped to no-proxy on import (v1.32). Counted so the
+         *  import preview can say so plainly; nothing else is lost. */
+        val invalidProxies: Int = 0
     ) {
         val droppedTotal: Int get() = droppedAccounts + droppedCommands + droppedActivity
         val oversizeTotal: Int get() = oversizeAccounts + oversizeCommands + oversizeFields
@@ -171,6 +192,7 @@ object Store {
         var droppedAccounts = 0
         var droppedCommands = 0
         var droppedActivity = 0
+        var invalidProxies = 0
         // Hard-ceiling counts only; parsing itself never drops a record
         // for size, so load/undo always get the full data back.
         val oversizeAccounts =
@@ -205,6 +227,24 @@ object Store {
             } catch (e: Exception) {
                 AccountState.CLOSED
             }
+            // Proxy on import (v1.32): the same validation as the
+            // form. An unknown type, bad host or bad port never drops
+            // the account — only its proxy is dropped, and counted.
+            // Any proxy password a hand-edited file may carry is
+            // simply never read.
+            val rawProxyType = o.optString("proxyType").trim()
+            val proxyCheck = Logic.validateProxy(
+                Logic.proxyTypeFromName(rawProxyType),
+                o.optString("proxyHost"),
+                if (o.has("proxyPort")) o.optInt("proxyPort", 0).toString()
+                else ""
+            )
+            val proxySetting = proxyCheck.setting
+            val proxyInvalid = rawProxyType.isNotEmpty() &&
+                !rawProxyType.equals("NONE", ignoreCase = true) &&
+                (proxySetting == null ||
+                    proxySetting.type == ProxyType.NONE)
+            if (proxyInvalid) invalidProxies++
             data.accounts.add(
                 Account(
                     id = id,
@@ -232,7 +272,18 @@ object Store {
                     // Additive army fields: missing or unknown values
                     // fall back safely, never drop the account.
                     role = Logic.roleFromName(o.optString("role")),
-                    project = Logic.projectFromName(o.optString("project"))
+                    project = Logic.projectFromName(o.optString("project")),
+                    proxyType = proxySetting?.type ?: ProxyType.NONE,
+                    proxyHost = proxySetting?.host ?: "",
+                    proxyPort = proxySetting?.port ?: 0,
+                    // Phone-copy test result; a backup has none, so
+                    // an imported account honestly shows untested.
+                    proxyTestAt = Logic.coerceTimestamp(
+                        o.optLong("proxyTestAt", 0L)
+                    ),
+                    proxyTestOk = o.optBoolean("proxyTestOk", false),
+                    proxyTestMs = o.optLong("proxyTestMs", -1L)
+                        .coerceIn(-1L, 600_000L)
                 )
             )
         }
@@ -313,7 +364,8 @@ object Store {
             duplicateNames = nameCounts.values.sumOf { it - 1 },
             oversizeAccounts = oversizeAccounts,
             oversizeCommands = oversizeCommands,
-            oversizeFields = oversizeFields
+            oversizeFields = oversizeFields,
+            invalidProxies = invalidProxies
         )
     }
 }

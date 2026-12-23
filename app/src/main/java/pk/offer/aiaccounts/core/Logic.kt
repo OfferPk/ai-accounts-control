@@ -1520,6 +1520,286 @@ object Logic {
             else -> null
         }
 
+    // ---------- per-account proxy (v1.32) ----------
+    // AndroidX ProxyController is process-wide: every WebView in the
+    // app shares one proxy. The Workspace keeps exactly one active
+    // WebView, applies the open account's proxy (or clears it) and
+    // loads the page only after the applied callback. Fail-closed:
+    // when a proxy is set but cannot be applied, the page must never
+    // load directly behind babar's back — he chooses what happens.
+    // ProxyConfig has no username/password field, so an
+    // authenticated proxy cannot be used in this version and no
+    // proxy password is ever asked for or stored.
+
+    /** One checked proxy setting; [ProxyType.NONE] means direct. */
+    data class ProxySetting(
+        val type: ProxyType,
+        val host: String,
+        val port: Int
+    ) {
+        val isProxy: Boolean get() = type != ProxyType.NONE
+    }
+
+    /** Why a written proxy was refused, told plainly in the form. */
+    enum class ProxyProblem { HOST_EMPTY, HOST_INVALID, PORT_INVALID }
+
+    data class ProxyCheck(
+        val setting: ProxySetting?,
+        val problem: ProxyProblem?
+    )
+
+    fun proxyTypeFromName(raw: String?): ProxyType =
+        try {
+            ProxyType.valueOf((raw ?: "").trim().uppercase())
+        } catch (e: Exception) {
+            ProxyType.NONE
+        }
+
+    /**
+     * Checks a proxy exactly as written in the form or a backup.
+     * No proxy is always fine. A proxy needs a real host (hostname,
+     * IPv4 or IPv6) and a port in 1..65535. A scheme, a path or a
+     * user:password@ part is refused, so a password can never ride
+     * into storage inside the host text.
+     */
+    fun validateProxy(
+        type: ProxyType, hostRaw: String, portRaw: String
+    ): ProxyCheck {
+        if (type == ProxyType.NONE) {
+            return ProxyCheck(ProxySetting(ProxyType.NONE, "", 0), null)
+        }
+        val hostText = hostRaw.trim { it.isLinkPasteJunk() }
+        if (hostText.isEmpty()) {
+            return ProxyCheck(null, ProxyProblem.HOST_EMPTY)
+        }
+        val host = normalizeProxyHost(hostText)
+            ?: return ProxyCheck(null, ProxyProblem.HOST_INVALID)
+        val portText = portRaw.trim { it.isLinkPasteJunk() }
+        if (portText.isEmpty() || portText.length > 5 ||
+            !portText.all { it.isDigit() }
+        ) {
+            return ProxyCheck(null, ProxyProblem.PORT_INVALID)
+        }
+        val port = portText.toIntOrNull()
+        if (port == null || port !in 1..65535) {
+            return ProxyCheck(null, ProxyProblem.PORT_INVALID)
+        }
+        return ProxyCheck(ProxySetting(type, host, port), null)
+    }
+
+    /**
+     * A clean proxy host, or null. Hostnames are lowercased, one
+     * trailing dot is cut, IPv6 brackets are removed (the rule adds
+     * them back). Underscores, spaces and empty labels are refused.
+     */
+    fun normalizeProxyHost(raw: String): String? {
+        var host = raw.trim { it.isLinkPasteJunk() }.lowercase()
+        if (host.isEmpty() || host.length > 253) return null
+        if (host.any { it.isLinkPasteJunk() }) return null
+        if (host.contains("://") || host.contains("/") ||
+            host.contains("@") || host.contains("?") ||
+            host.contains("#")
+        ) {
+            return null
+        }
+        if (host.startsWith("[") && host.endsWith("]")) {
+            host = host.substring(1, host.length - 1)
+        }
+        if (host.contains(":")) {
+            return if (isValidIpv6(host)) host else null
+        }
+        host = host.removeSuffix(".")
+        if (host.isEmpty() || host.length > 253) return null
+        val labels = host.split(".")
+        if (labels.any { it.isEmpty() || it.length > 63 }) return null
+        if (labels.any { label ->
+                label.startsWith("-") || label.endsWith("-") ||
+                    !label.all { it.isLetterOrDigit() || it == '-' }
+            }
+        ) {
+            return null
+        }
+        // Four number labels must be a real IPv4 address, so
+        // 999.1.1.1 is refused instead of being treated as a name.
+        if (labels.size == 4 && labels.all { l -> l.all { it.isDigit() } }) {
+            val ok = labels.all { label ->
+                val value = label.toIntOrNull()
+                value != null && value in 0..255 &&
+                    !(label.length > 1 && label.startsWith("0"))
+            }
+            return if (ok) host else null
+        }
+        return host
+    }
+
+    private fun isValidIpv6(host: String): Boolean {
+        if (host.count { it == ':' } < 2) return false
+        if (host.contains(":::")) return false
+        val halves = host.split("::")
+        if (halves.size > 2) return false
+        fun groups(part: String): List<String> =
+            if (part.isEmpty()) emptyList() else part.split(":")
+        val all = groups(halves[0]) +
+            (if (halves.size == 2) groups(halves[1]) else emptyList())
+        if (halves.size == 1 && all.size != 8) return false
+        if (halves.size == 2 && all.size > 7) return false
+        return all.all { group ->
+            group.length in 1..4 &&
+                group.all { ch ->
+                    ch.isDigit() || ch in 'a'..'f'
+                }
+        }
+    }
+
+    /** The account's checked proxy, or null for direct/invalid. */
+    fun proxySettingOf(account: Account): ProxySetting? {
+        if (account.proxyType == ProxyType.NONE) return null
+        val check = validateProxy(
+            account.proxyType, account.proxyHost,
+            account.proxyPort.toString()
+        )
+        return check.setting?.takeIf { it.isProxy }
+    }
+
+    /** True when a proxy is written but no longer passes checks. */
+    fun proxySettingInvalid(account: Account): Boolean =
+        account.proxyType != ProxyType.NONE &&
+            proxySettingOf(account) == null
+
+    /** The exact rule handed to ProxyConfig, e.g. socks://1.2.3.4:1080. */
+    fun proxyRule(setting: ProxySetting): String {
+        val scheme = when (setting.type) {
+            ProxyType.HTTP -> "http"
+            ProxyType.SOCKS -> "socks"
+            ProxyType.NONE -> return ""
+        }
+        val host = if (setting.host.contains(":")) {
+            "[" + setting.host + "]"
+        } else {
+            setting.host
+        }
+        return scheme + "://" + host + ":" + setting.port
+    }
+
+    /** Short display for cards and the banner, e.g. HTTP 1.2.3.4:8080. */
+    fun proxyDisplay(setting: ProxySetting): String {
+        val host = if (setting.host.contains(":")) {
+            "[" + setting.host + "]"
+        } else {
+            setting.host
+        }
+        return setting.type.name + " " + host + ":" + setting.port
+    }
+
+    /**
+     * What opening an account may do about its proxy. This is the
+     * fail-closed rule in one tested place: a written proxy that is
+     * invalid or unsupported BLOCKS the load; it never quietly
+     * becomes a direct load. Only babar's explicit choice on the
+     * warning screen may open that one page without the proxy.
+     */
+    enum class ProxyDecision {
+        LOAD_DIRECT, APPLY_THEN_LOAD, BLOCK_INVALID, BLOCK_UNSUPPORTED
+    }
+
+    fun proxyDecision(
+        account: Account, proxyOverrideSupported: Boolean
+    ): ProxyDecision = when {
+        account.proxyType == ProxyType.NONE ->
+            ProxyDecision.LOAD_DIRECT
+        proxySettingInvalid(account) -> ProxyDecision.BLOCK_INVALID
+        !proxyOverrideSupported -> ProxyDecision.BLOCK_UNSUPPORTED
+        else -> ProxyDecision.APPLY_THEN_LOAD
+    }
+
+    /** Outcome of one socket proxy test. [millis] is round-trip. */
+    data class ProxyTestResult(
+        val ok: Boolean,
+        val millis: Long,
+        val authRequired: Boolean,
+        val unreachable: Boolean
+    )
+
+    /**
+     * Tests a proxy with our own socket: TCP connect, then for
+     * HTTP an OPTIONS request whose answer must be an HTTP status
+     * line (407 means it wants a password, which this version
+     * cannot give — said plainly, never faked as working), and for
+     * SOCKS a SOCKS5 greeting whose answer must accept no-auth.
+     * No account page, cookie or password is involved. Blocking:
+     * call from a worker thread. Pure JVM, unit-tested against a
+     * local server socket.
+     */
+    fun testProxySocket(
+        setting: ProxySetting, timeoutMs: Int = 5000
+    ): ProxyTestResult {
+        if (!setting.isProxy) {
+            return ProxyTestResult(false, -1L, false, true)
+        }
+        val started = System.nanoTime()
+        var socket: java.net.Socket? = null
+        return try {
+            val address = java.net.InetSocketAddress(
+                setting.host, setting.port
+            )
+            if (address.isUnresolved) {
+                return ProxyTestResult(false, -1L, false, true)
+            }
+            socket = java.net.Socket()
+            socket.connect(address, timeoutMs)
+            socket.soTimeout = timeoutMs
+            val out = socket.getOutputStream()
+            val input = socket.getInputStream()
+            val ok: Boolean
+            var auth = false
+            if (setting.type == ProxyType.SOCKS) {
+                // SOCKS5 greeting: version 5, one method, no-auth.
+                out.write(byteArrayOf(0x05, 0x01, 0x00))
+                out.flush()
+                val version = input.read()
+                val method = input.read()
+                auth = version == 0x05 && method != 0x00 && method != -1
+                ok = version == 0x05 && method == 0x00
+            } else {
+                out.write(
+                    ("OPTIONS * HTTP/1.0\r\n" +
+                        "Host: " + setting.host + "\r\n\r\n")
+                        .toByteArray(Charsets.US_ASCII)
+                )
+                out.flush()
+                val line = readSocketLine(input)
+                auth = line != null &&
+                    line.startsWith("HTTP/") &&
+                    line.split(" ").getOrNull(1) == "407"
+                ok = line != null && line.startsWith("HTTP/") && !auth
+            }
+            val millis =
+                (System.nanoTime() - started) / 1_000_000L
+            ProxyTestResult(ok, millis, auth, false)
+        } catch (e: Exception) {
+            ProxyTestResult(false, -1L, false, true)
+        } finally {
+            try {
+                socket?.close()
+            } catch (e: Exception) {
+                // Closing a test socket must never crash the test.
+            }
+        }
+    }
+
+    private fun readSocketLine(input: java.io.InputStream): String? {
+        val bytes = StringBuilder()
+        var count = 0
+        while (count < 512) {
+            val b = input.read()
+            if (b == -1) break
+            if (b == '\n'.code) break
+            if (b != '\r'.code) bytes.append(b.toChar())
+            count++
+        }
+        return if (bytes.isEmpty()) null else bytes.toString()
+    }
+
     // ---------- in-app update (v1.31) ----------
     // The update comes only from this app's own GitHub repository.
     // Everything here is pure and unit-tested: release parsing, the

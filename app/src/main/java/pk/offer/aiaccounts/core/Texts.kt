@@ -226,7 +226,8 @@ data class Texts(
     val moreAccounts: String,
     val army: ArmyTexts,
     val workspace: WorkspaceTexts,
-    val update: UpdateTexts
+    val update: UpdateTexts,
+    val proxy: ProxyTexts
 ) {
     // v1.20 army texts live in ArmyTexts: one constructor with all
     // 275 strings would pass the JVM 255-argument limit and the class
@@ -351,6 +352,51 @@ data class Texts(
     val updateActDone: String get() = update.updateActDone
     val updateReadyFileFound: String get() = update.updateReadyFileFound
     val updateSizeLabel: String get() = update.updateSizeLabel
+
+    // v1.32 proxy texts live in ProxyTexts, same JVM
+    // 255-argument reason as the classes above.
+    val proxyTitle: String get() = proxy.proxyTitle
+    val proxyNone: String get() = proxy.proxyNone
+    val proxyHost: String get() = proxy.proxyHost
+    val proxyHostHint: String get() = proxy.proxyHostHint
+    val proxyPort: String get() = proxy.proxyPort
+    val proxyPortHint: String get() = proxy.proxyPortHint
+    val proxyNote: String get() = proxy.proxyNote
+    val proxyTest: String get() = proxy.proxyTest
+    val proxyTesting: String get() = proxy.proxyTesting
+    val proxyTestOk: String get() = proxy.proxyTestOk
+    val proxyTestFailed: String get() = proxy.proxyTestFailed
+    val proxyTestAuth: String get() = proxy.proxyTestAuth
+    val proxyTestNever: String get() = proxy.proxyTestNever
+    val proxyLastTest: String get() = proxy.proxyLastTest
+    val proxyHostEmpty: String get() = proxy.proxyHostEmpty
+    val proxyHostInvalid: String get() = proxy.proxyHostInvalid
+    val proxyPortInvalid: String get() = proxy.proxyPortInvalid
+    val proxyClear: String get() = proxy.proxyClear
+    val proxyClearTitle: String get() = proxy.proxyClearTitle
+    val proxyClearBody: String get() = proxy.proxyClearBody
+    val proxyCleared: String get() = proxy.proxyCleared
+    val proxyCardLabel: String get() = proxy.proxyCardLabel
+    val proxyBannerDirect: String get() = proxy.proxyBannerDirect
+    val proxyBannerApplying: String get() = proxy.proxyBannerApplying
+    val proxyBannerActive: String get() = proxy.proxyBannerActive
+    val proxyBannerBlocked: String get() = proxy.proxyBannerBlocked
+    val proxyBlockedTitle: String get() = proxy.proxyBlockedTitle
+    val proxyBlockedUnsupported: String get() = proxy.proxyBlockedUnsupported
+    val proxyBlockedInvalid: String get() = proxy.proxyBlockedInvalid
+    val proxyBlockedApplyFailed: String get() = proxy.proxyBlockedApplyFailed
+    val proxyBlockedClearFailed: String get() = proxy.proxyBlockedClearFailed
+    val proxyRetry: String get() = proxy.proxyRetry
+    val proxyFixSetting: String get() = proxy.proxyFixSetting
+    val proxyOpenWithoutTitle: String get() = proxy.proxyOpenWithoutTitle
+    val proxyOpenWithoutBody: String get() = proxy.proxyOpenWithoutBody
+    val proxyOpenWithout: String get() = proxy.proxyOpenWithout
+    val proxyDownloadBlocked: String get() = proxy.proxyDownloadBlocked
+    val proxyBrowserWarnTitle: String get() = proxy.proxyBrowserWarnTitle
+    val proxyBrowserWarnBody: String get() = proxy.proxyBrowserWarnBody
+    val actProxySet: String get() = proxy.actProxySet
+    val actProxyCleared: String get() = proxy.actProxyCleared
+    val importInvalidProxies: String get() = proxy.importInvalidProxies
 }
 
 /** v1.20 Muse Army texts, Urdu and English like [Texts]. */
@@ -476,6 +522,52 @@ data class UpdateTexts(
     val updateActDone: String,
     val updateReadyFileFound: String,
     val updateSizeLabel: String
+)
+
+/** v1.32 per-account proxy texts, Urdu and English like [Texts]. */
+data class ProxyTexts(
+    val proxyTitle: String,
+    val proxyNone: String,
+    val proxyHost: String,
+    val proxyHostHint: String,
+    val proxyPort: String,
+    val proxyPortHint: String,
+    val proxyNote: String,
+    val proxyTest: String,
+    val proxyTesting: String,
+    val proxyTestOk: String,
+    val proxyTestFailed: String,
+    val proxyTestAuth: String,
+    val proxyTestNever: String,
+    val proxyLastTest: String,
+    val proxyHostEmpty: String,
+    val proxyHostInvalid: String,
+    val proxyPortInvalid: String,
+    val proxyClear: String,
+    val proxyClearTitle: String,
+    val proxyClearBody: String,
+    val proxyCleared: String,
+    val proxyCardLabel: String,
+    val proxyBannerDirect: String,
+    val proxyBannerApplying: String,
+    val proxyBannerActive: String,
+    val proxyBannerBlocked: String,
+    val proxyBlockedTitle: String,
+    val proxyBlockedUnsupported: String,
+    val proxyBlockedInvalid: String,
+    val proxyBlockedApplyFailed: String,
+    val proxyBlockedClearFailed: String,
+    val proxyRetry: String,
+    val proxyFixSetting: String,
+    val proxyOpenWithoutTitle: String,
+    val proxyOpenWithoutBody: String,
+    val proxyOpenWithout: String,
+    val proxyDownloadBlocked: String,
+    val proxyBrowserWarnTitle: String,
+    val proxyBrowserWarnBody: String,
+    val actProxySet: String,
+    val actProxyCleared: String,
+    val importInvalidProxies: String
 )
 
 object AllTexts {
@@ -819,6 +911,50 @@ object AllTexts {
         updateActDone = "اپڈیٹ مکمل",
         updateReadyFileFound = "پہلے ڈاؤن لوڈ کی ہوئی اپڈیٹ فائل مل گئی اور جانچ میں درست نکلی۔",
         updateSizeLabel = "سائز:"
+        ),
+        proxy = ProxyTexts(
+        proxyTitle = "پراکسی (اختیاری)",
+        proxyNone = "پراکسی نہیں — سیدھا انٹرنیٹ",
+        proxyHost = "پراکسی کا پتہ (Host)",
+        proxyHostHint = "جیسے proxy.example.com یا 1.2.3.4",
+        proxyPort = "پورٹ",
+        proxyPortHint = "جیسے 8080 یا 1080",
+        proxyNote = "یہ پراکسی صرف اسی اکاؤنٹ کے ورک اسپیس صفحے پر لگے گی۔ ایک وقت میں ایک ہی اکاؤنٹ کھلا ہوتا ہے، اس لیے اکاؤنٹ بدلنے پر پراکسی بھی بدل جاتی ہے۔ پاس ورڈ والی پراکسی اس ورژن میں نہیں چل سکتی، کیونکہ اینڈرائیڈ اس کی سہولت نہیں دیتا؛ ایپ پراکسی کا پاس ورڈ کبھی نہیں مانگتی اور کبھی محفوظ نہیں کرتی۔",
+        proxyTest = "پراکسی جانچیں",
+        proxyTesting = "پراکسی جانچ رہے ہیں، تھوڑا انتظار کریں۔",
+        proxyTestOk = "پراکسی چل رہی ہے۔ جواب کا وقت:",
+        proxyTestFailed = "پراکسی سے رابطہ نہیں ہوا۔ پتہ اور پورٹ چیک کر کے دوبارہ جانچیں۔",
+        proxyTestAuth = "یہ پراکسی پاس ورڈ مانگتی ہے۔ پاس ورڈ والی پراکسی اس ورژن میں نہیں چل سکتی، اس لیے یہ پراکسی استعمال نہیں ہوگی۔",
+        proxyTestNever = "پراکسی ابھی جانچی نہیں گئی۔",
+        proxyLastTest = "آخری جانچ:",
+        proxyHostEmpty = "پراکسی کا پتہ لکھیں، یا ”پراکسی نہیں“ چنیں۔",
+        proxyHostInvalid = "پراکسی کا پتہ درست نہیں لگتا۔ صرف پتہ لکھیں، جیسے proxy.example.com — اس میں http، راستہ یا پاس ورڈ نہ لکھیں۔",
+        proxyPortInvalid = "پورٹ درست نہیں ہے۔ پورٹ 1 سے 65535 کے درمیان کا نمبر ہو، جیسے 8080۔",
+        proxyClear = "پراکسی ہٹائیں",
+        proxyClearTitle = "اس اکاؤنٹ کی پراکسی ہٹائیں؟",
+        proxyClearBody = "پراکسی ہٹانے کے بعد یہ اکاؤنٹ سیدھے انٹرنیٹ سے کھلے گا۔ اکاؤنٹ اور لاگ اِن ویسے ہی رہیں گے۔",
+        proxyCleared = "پراکسی ہٹا دی گئی ہے۔ اب ”محفوظ کریں“ دبائیں تاکہ یہ تبدیلی محفوظ ہو جائے۔",
+        proxyCardLabel = "پراکسی:",
+        proxyBannerDirect = "انٹرنیٹ: سیدھا (پراکسی نہیں)",
+        proxyBannerApplying = "پراکسی لگ رہی ہے:",
+        proxyBannerActive = "انٹرنیٹ پراکسی سے ہے:",
+        proxyBannerBlocked = "صفحہ روکا گیا ہے — پراکسی نہیں لگی",
+        proxyBlockedTitle = "پراکسی نہیں لگ سکی، صفحہ نہیں کھلا",
+        proxyBlockedUnsupported = "اس فون کا ویب ویو پراکسی کی سہولت نہیں دیتا، اس لیے اس اکاؤنٹ کا صفحہ نہیں کھولا گیا۔ صفحہ سیدھے انٹرنیٹ سے چھپ کر نہیں کھولا جائے گا۔ پلے اسٹور سے Android System WebView اپڈیٹ کر کے دوبارہ کوشش کریں، یا نیچے سے خود فیصلہ کریں۔",
+        proxyBlockedInvalid = "اس اکاؤنٹ کی لکھی ہوئی پراکسی درست نہیں ہے، اس لیے صفحہ نہیں کھولا گیا۔ صفحہ سیدھے انٹرنیٹ سے چھپ کر نہیں کھولا جائے گا۔ اکاؤنٹ کی ترمیم میں پراکسی ٹھیک کریں، یا نیچے سے خود فیصلہ کریں۔",
+        proxyBlockedApplyFailed = "پراکسی لگانے کی کوشش ناکام ہو گئی، اس لیے صفحہ نہیں کھولا گیا۔ صفحہ سیدھے انٹرنیٹ سے چھپ کر نہیں کھولا جائے گا۔ دوبارہ کوشش کریں، یا نیچے سے خود فیصلہ کریں۔",
+        proxyBlockedClearFailed = "پچھلی پراکسی ہٹائی نہیں جا سکی، اس لیے یہ صفحہ نہیں کھولا گیا، تاکہ یہ اکاؤنٹ غلطی سے پچھلی پراکسی سے نہ کھل جائے۔ دوبارہ کوشش کریں۔",
+        proxyRetry = "دوبارہ کوشش کریں",
+        proxyFixSetting = "پراکسی ٹھیک کریں",
+        proxyOpenWithoutTitle = "پراکسی کے بغیر کھولیں؟",
+        proxyOpenWithoutBody = "یہ صفحہ سیدھے انٹرنیٹ سے کھلے گا اور آپ کا اصل انٹرنیٹ پتہ ویب سائٹ کو نظر آئے گا۔ یہ فیصلہ صرف اس ایک بار کے لیے ہے؛ اکاؤنٹ کی پراکسی ویسے ہی لکھی رہے گی۔",
+        proxyOpenWithout = "پراکسی کے بغیر کھولیں",
+        proxyDownloadBlocked = "یہ ڈاؤن لوڈ روک دیا گیا ہے، کیونکہ فون کا ڈاؤن لوڈ نظام پراکسی سے نہیں جاتا اور فائل سیدھے انٹرنیٹ سے آتی۔ آپ کی پراکسی والی حفاظت برقرار رکھنے کے لیے یہ ضروری ہے۔",
+        proxyBrowserWarnTitle = "براؤزر پراکسی استعمال نہیں کرے گا",
+        proxyBrowserWarnBody = "اس اکاؤنٹ کی پراکسی صرف ایپ کے ورک اسپیس میں لگتی ہے۔ براؤزر میں صفحہ سیدھے انٹرنیٹ سے کھلے گا اور ویب سائٹ کو آپ کا اصل انٹرنیٹ پتہ نظر آئے گا۔",
+        actProxySet = "پراکسی لگائی گئی",
+        actProxyCleared = "پراکسی ہٹائی گئی",
+        importInvalidProxies = "اکاؤنٹ آ گئے، مگر ان کی غلط لکھی ہوئی پراکسی ہٹا دی گئی:"
         )
     )
 
@@ -1162,6 +1298,50 @@ object AllTexts {
         updateActDone = "Update complete",
         updateReadyFileFound = "The update file downloaded earlier was found and passed its checks.",
         updateSizeLabel = "Size:"
+        ),
+        proxy = ProxyTexts(
+        proxyTitle = "Proxy (optional)",
+        proxyNone = "No proxy — direct internet",
+        proxyHost = "Proxy host",
+        proxyHostHint = "For example proxy.example.com or 1.2.3.4",
+        proxyPort = "Port",
+        proxyPortHint = "For example 8080 or 1080",
+        proxyNote = "This proxy applies only to this account's Workspace page. One account is open at a time, so switching account switches the proxy too. A proxy that needs a password cannot work in this version, because Android gives no way to pass one; the app never asks for or stores a proxy password.",
+        proxyTest = "Test proxy",
+        proxyTesting = "Testing the proxy, please wait.",
+        proxyTestOk = "Proxy is working. Reply time:",
+        proxyTestFailed = "The proxy could not be reached. Check the host and port, then test again.",
+        proxyTestAuth = "This proxy asks for a password. A password proxy cannot work in this version, so this proxy will not be used.",
+        proxyTestNever = "Proxy not tested yet.",
+        proxyLastTest = "Last test:",
+        proxyHostEmpty = "Write the proxy host, or choose “No proxy”.",
+        proxyHostInvalid = "The proxy host does not look right. Write only the host, like proxy.example.com — no http, no path and no password in it.",
+        proxyPortInvalid = "The port is not right. The port must be a number from 1 to 65535, like 8080.",
+        proxyClear = "Remove proxy",
+        proxyClearTitle = "Remove this account's proxy?",
+        proxyClearBody = "After removing the proxy, this account will open on the direct internet. The account and its login stay as they are.",
+        proxyCleared = "The proxy is removed. Now tap Save so this change is kept.",
+        proxyCardLabel = "Proxy:",
+        proxyBannerDirect = "Internet: direct (no proxy)",
+        proxyBannerApplying = "Applying proxy:",
+        proxyBannerActive = "Internet is through proxy:",
+        proxyBannerBlocked = "Page held back — proxy not applied",
+        proxyBlockedTitle = "Proxy could not be applied, page not opened",
+        proxyBlockedUnsupported = "This phone's WebView does not support a proxy, so this account's page was not opened. The page will never quietly open on the direct internet. Update Android System WebView from the Play Store and try again, or decide below yourself.",
+        proxyBlockedInvalid = "This account's written proxy is not valid, so the page was not opened. The page will never quietly open on the direct internet. Fix the proxy in Edit account, or decide below yourself.",
+        proxyBlockedApplyFailed = "Applying the proxy failed, so the page was not opened. The page will never quietly open on the direct internet. Try again, or decide below yourself.",
+        proxyBlockedClearFailed = "The previous proxy could not be removed, so this page was not opened, so this account cannot open through the previous proxy by mistake. Please try again.",
+        proxyRetry = "Try again",
+        proxyFixSetting = "Fix the proxy",
+        proxyOpenWithoutTitle = "Open without the proxy?",
+        proxyOpenWithoutBody = "This page will open on the direct internet and the website will see your real internet address. This choice is only for this one time; the account's proxy stays written as it is.",
+        proxyOpenWithout = "Open without proxy",
+        proxyDownloadBlocked = "This download was stopped, because the phone's download system does not go through the proxy and the file would come over the direct internet. This keeps your proxy protection intact.",
+        proxyBrowserWarnTitle = "The browser will not use the proxy",
+        proxyBrowserWarnBody = "This account's proxy applies only inside the app Workspace. In the browser the page opens on the direct internet and the website sees your real internet address.",
+        actProxySet = "Proxy set",
+        actProxyCleared = "Proxy removed",
+        importInvalidProxies = "Accounts kept, but their invalid written proxy was removed:"
         )
     )
 }
